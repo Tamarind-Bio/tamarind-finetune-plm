@@ -1,0 +1,167 @@
+"""Unit tests for data_prep (no torch, no model): the validation, dedup, split, z-score and class-weight rules."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from data_prep import (
+    TamarindInputError,
+    load_table,
+    prepare,
+    read_label_csv,
+    require_numeric_target,
+)
+
+AA = "ACDEFGHIKLMNPQRSTVWY"
+
+
+def make_rows(n, seed=0, classes=None):
+    rng = np.random.default_rng(seed)
+    seqs = ["".join(rng.choice(list(AA), size=int(rng.integers(8, 20)))) for _ in range(n)]
+    labels = [classes[i % len(classes)] for i in range(n)] if classes else rng.normal(5.0, 2.0, size=n).tolist()
+    return pd.DataFrame({"sequence": seqs, "label": labels})
+
+
+def write(tmp_path, df, name="in.csv", sep=","):
+    path = tmp_path / name
+    df.to_csv(path, index=False, sep=sep)
+    return path
+
+
+# ---------------------------------------------------------------------------------------------- reading and validation
+
+def test_read_label_csv_accepts_comma_and_tab(tmp_path):
+    df = make_rows(5)
+    assert list(read_label_csv(write(tmp_path, df), ["sequence", "label"]).columns) == ["sequence", "label"]
+    assert list(read_label_csv(write(tmp_path, df, "t.csv", sep="\t"), ["sequence", "label"]).columns) == ["sequence", "label"]
+
+
+def test_read_label_csv_names_the_missing_column(tmp_path):
+    with pytest.raises(TamarindInputError, match=r"missing required column\(s\): score"):
+        read_label_csv(write(tmp_path, make_rows(5)), ["sequence", "score"])
+
+
+def test_require_numeric_target_rejects_text_and_inf():
+    with pytest.raises(TamarindInputError, match="IgG1"):
+        require_numeric_target(pd.DataFrame({"y": [1.0, "IgG1"]}), "y")
+    with pytest.raises(TamarindInputError):
+        require_numeric_target(pd.DataFrame({"y": [1.0, float("inf")]}), "y")
+    require_numeric_target(pd.DataFrame({"y": [1.0, 2.0]}), "y")  # fine
+
+
+def test_load_table_drops_blank_rows_and_checks_the_target(tmp_path):
+    df = make_rows(10)
+    df.loc[2, "label"] = np.nan
+    df.loc[4, "sequence"] = np.nan
+    assert len(load_table(write(tmp_path, df), "sequence", "label", "regression")) == 8
+    df2 = make_rows(10)
+    df2["label"] = df2["label"].astype(object)
+    df2.loc[1, "label"] = "high"
+    with pytest.raises(TamarindInputError, match="non-numeric"):
+        load_table(write(tmp_path, df2, "b.csv"), "sequence", "label", "regression")
+
+
+@pytest.mark.parametrize(
+    "n_rows,n_unique,fragment",
+    [(3000, 1001, "cap is 1000"), (60, 40, "looks like continuous data")],
+)
+def test_load_table_refuses_classification_on_continuous_data(tmp_path, n_rows, n_unique, fragment):
+    df = pd.DataFrame({"sequence": [f"AAAA{i}" for i in range(n_rows)], "label": [i % n_unique for i in range(n_rows)]})
+    with pytest.raises(TamarindInputError, match=fragment):
+        load_table(write(tmp_path, df), "sequence", "label", "classification")
+
+
+# ---------------------------------------------------------------------------------------------- dedup and split
+
+def test_dedup_keeps_the_first_occurrence_and_counts_the_drops():
+    df = make_rows(40)
+    df = pd.concat([df, df.iloc[:5].assign(label=999.0)], ignore_index=True)  # 5 conflicting duplicates
+    prep = prepare(df, "sequence", "label", "regression", seed=1)
+    assert prep.duplicates_dropped == 5
+    all_rows = pd.concat([prep.train, prep.valid, prep.test])
+    assert all_rows["sequence"].is_unique and len(all_rows) == 40
+
+
+def test_three_way_split_is_70_15_15_and_disjoint():
+    prep = prepare(make_rows(200), "sequence", "label", "regression", seed=7)
+    assert prep.split_kind == "train_val_test_70_15_15"
+    sizes = (len(prep.train), len(prep.valid), len(prep.test))
+    assert sizes == (140, 30, 30) or abs(sizes[0] - 140) <= 1, sizes
+    parts = [set(p["sequence"]) for p in (prep.train, prep.valid, prep.test)]
+    assert not (parts[0] & parts[1]) and not (parts[0] & parts[2]) and not (parts[1] & parts[2])
+
+
+def test_the_split_is_reproducible_and_depends_on_the_seed():
+    a = prepare(make_rows(100), "sequence", "label", "regression", seed=3)
+    b = prepare(make_rows(100), "sequence", "label", "regression", seed=3)
+    c = prepare(make_rows(100), "sequence", "label", "regression", seed=4)
+    assert list(a.test["sequence"]) == list(b.test["sequence"])
+    assert set(a.test["sequence"]) != set(c.test["sequence"])  # the seed also picks the held-out rows
+
+
+def test_small_data_falls_back_to_val_only_with_no_test():
+    prep = prepare(make_rows(12), "sequence", "label", "regression", seed=1)
+    assert prep.split_kind == "val_only_v1_fallback" and prep.test is None
+    assert len(prep.train) + len(prep.valid) == 12
+
+
+def test_fewer_than_three_unique_rows_is_refused():
+    df = pd.DataFrame({"sequence": ["AAA", "AAA", "CCC"], "label": [1.0, 2.0, 3.0]})
+    with pytest.raises(TamarindInputError, match="need at least 3 rows"):
+        prepare(df, "sequence", "label", "regression", seed=1)
+
+
+# ---------------------------------------------------------------------------------------------- regression z-score
+
+def test_regression_labels_are_zscored_with_train_statistics_only():
+    prep = prepare(make_rows(200, seed=2), "sequence", "label", "regression", seed=1)
+    assert abs(prep.train["label"].mean()) < 1e-9 and abs(prep.train["label"].std(ddof=0) - 1.0) < 1e-9
+    assert prep.target_std > 0
+    # val/test are scaled by the TRAIN mean/std, so they are not exactly standardised themselves
+    assert abs(prep.valid["label"].mean()) > 1e-6
+
+
+def test_a_constant_target_does_not_divide_by_zero():
+    df = make_rows(40)
+    df["label"] = 3.0
+    prep = prepare(df, "sequence", "label", "regression", seed=1)
+    assert prep.target_std == 1.0 and np.isfinite(prep.train["label"]).all()
+
+
+# ---------------------------------------------------------------------------------------------- classification
+
+def test_classes_are_ordered_by_first_appearance_after_dedup():
+    df = make_rows(60, classes=["low", "mid", "high"])
+    prep = prepare(df, "sequence", "label", "classification", seed=1)
+    assert prep.classes == ["low", "mid", "high"] and prep.num_labels == 3
+    assert set(prep.train["label"]) <= {0, 1, 2}
+
+
+def test_a_class_that_only_exists_in_dropped_duplicates_is_not_a_class():
+    df = pd.DataFrame({
+        "sequence": [f"{'A' * (i % 7 + 3)}{'C' * (i // 7 + 1)}" for i in range(30)] + ["AAACC"] * 3,
+        "label": ["x", "y"] * 15 + ["ghost"] * 3,
+    })
+    prep = prepare(df, "sequence", "label", "classification", seed=1)
+    assert "ghost" not in prep.classes
+
+
+def test_single_class_after_dedup_is_refused():
+    df = pd.DataFrame({"sequence": [f"AAC{i}" for i in range(10)], "label": ["only"] * 10})
+    with pytest.raises(TamarindInputError, match="Classification needs at least 2 classes"):
+        prepare(df, "sequence", "label", "classification", seed=1)
+
+
+def test_class_weights_are_balanced_and_computed_from_train_only():
+    rows = make_rows(100, classes=["a"] * 9 + ["b"])  # 90% a / 10% b
+    prep = prepare(rows, "sequence", "label", "classification", seed=1, use_class_weights=True)
+    assert prep.class_weights is not None and prep.class_weights[1] > prep.class_weights[0]
+    assert prepare(rows, "sequence", "label", "classification", seed=1).class_weights is None  # opt-in
+
+
+def test_a_singleton_class_falls_back_to_an_unstratified_split():
+    labels = ["a"] * 30 + ["b"] * 29 + ["c"]
+    df = make_rows(60)
+    df["label"] = labels
+    prep = prepare(df, "sequence", "label", "classification", seed=1)
+    assert prep.split_kind == "train_val_test_70_15_15" and prep.test is not None

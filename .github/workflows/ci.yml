@@ -1,0 +1,19 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: lint
+        run: uvx ruff check --line-length 120 .
+      - name: validate the custom-tool folder (local, no auth)
+        run: uvx --from tamarind-cli==0.7.1 tamarind --json custom-tools validate .
+      - name: unit tests (data preparation; no model, no GPU)
+        run: uv run --python 3.12 --with pytest --with pandas --with scikit-learn --with "numpy<2" pytest tests/test_data_prep.py -q
+      # tests/test_smoke.py trains the real ESM-2 8M model on CPU and needs torch + network: run it locally (see README).

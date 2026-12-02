@@ -1,0 +1,204 @@
+"""Reading, validating and splitting the training table. No torch: it is unit-tested without a model.
+
+Ported from tamarind-utils @ 902329d6f, faithfully:
+  get_inputs.py        plm_finetune (lines 15742-15776): drop blank rows, numeric target, classification caps
+  utils.py             read_label_csv (2028-2055) and require_numeric_target (2058-2079)
+  run_plm-finetune.py  dedup by sequence, class encoding, 70/15/15 split with a small-data fallback, z-score, class weights
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.utils.class_weight import compute_class_weight
+
+MAX_CLASSIFICATION_CLASSES = 1000
+UNIQUE_TO_ROWS_RATIO = 0.5
+RATIO_MIN_UNIQUE = 20
+
+
+class TamarindInputError(Exception):
+    """The user's input cannot be trained on; the message is shown to them."""
+
+
+def read_label_csv(path, required_columns):
+    """Read a label CSV, tolerating tab-delimited uploads (a TSV named .csv reads as one column with a comma default)."""
+    parsed = {}
+    for sep in (",", "\t"):
+        try:
+            df = pd.read_csv(path, sep=sep)
+        except Exception:  # noqa: BLE001
+            df = None  # this delimiter cannot parse the file; try the next one
+        if df is None:
+            continue
+        parsed[sep] = df
+        if all(c in df.columns for c in required_columns):
+            return df
+    best = max(parsed.values(), key=lambda d: len(d.columns)) if parsed else None
+    found = ", ".join(str(c) for c in best.columns) if best is not None else "(unreadable)"
+    missing = [c for c in required_columns if best is None or c not in best.columns]
+    raise TamarindInputError(
+        f"Input CSV is missing required column(s): {', '.join(missing)}. "
+        f"Columns found: {found}. Make sure the column names match your settings "
+        f"and the file is comma- or tab-separated."
+    )
+
+
+def require_numeric_target(df, column, run_kind="a regression run"):
+    """Reject a target column that holds any non-numeric value (call after dropping blank rows)."""
+    values = df[column]
+    numeric = pd.to_numeric(values, errors="coerce")
+    bad = values[(numeric.isna() | numeric.isin([float("inf"), float("-inf")])) & values.notna()]
+    if len(bad):
+        examples = ", ".join(sorted(set(bad.astype(str)))[:5])
+        raise TamarindInputError(
+            f"Property column '{column}' must contain only numbers for {run_kind}, "
+            f"but {len(bad)} of {len(values)} value(s) are non-numeric (e.g. {examples}). "
+            f"Pick a numeric column, or fix or remove those rows and resubmit."
+        )
+
+
+def load_table(path, sequence_column, property_column, task):
+    """The user's CSV as a frame, validated the way the built-in tool's input step did."""
+    df = read_label_csv(path, [sequence_column, property_column])
+    df = df.dropna(subset=[sequence_column, property_column])
+    if task == "regression":
+        require_numeric_target(df, property_column)
+    elif task == "classification":
+        n_unique = df[property_column].nunique()
+        n_rows = len(df)
+        if n_unique > MAX_CLASSIFICATION_CLASSES:
+            raise TamarindInputError(
+                f"Task is 'classification' but the target column '{property_column}' has {n_unique} unique values "
+                f"(cap is {MAX_CLASSIFICATION_CLASSES}). If '{property_column}' is a numeric measurement, set task='regression'. "
+                f"Otherwise aggregate '{property_column}' into fewer discrete classes."
+            )
+        if n_unique > RATIO_MIN_UNIQUE and n_unique > UNIQUE_TO_ROWS_RATIO * n_rows:
+            raise TamarindInputError(
+                f"Task is 'classification' but the target column '{property_column}' has {n_unique} unique values "
+                f"across {n_rows} rows (>{int(UNIQUE_TO_ROWS_RATIO * 100)}%), which looks like continuous data. "
+                f"Set task='regression', or aggregate '{property_column}' into fewer discrete classes."
+            )
+    return df
+
+
+@dataclass
+class Prepared:
+    train: pd.DataFrame
+    valid: pd.DataFrame
+    test: pd.DataFrame | None
+    num_labels: int
+    classes: list[str] | None
+    target_mean: float
+    target_std: float
+    class_weights: list[float] | None
+    duplicates_dropped: int
+    split_kind: str
+
+
+def prepare(df, sequence_column, property_column, task, seed, use_class_weights=False) -> Prepared:
+    """Dedup, encode classes, split, z-score regression targets, weight classes. Mirrors run_plm-finetune.py."""
+    df = df[[sequence_column, property_column]].copy()
+    df.columns = ["sequence", "label"]
+
+    # Duplicate sequences leak across the split, so keep the first occurrence of each.
+    pre_dedup = len(df)
+    df = df.drop_duplicates(subset=["sequence"], keep="first").reset_index(drop=True)
+    duplicates_dropped = pre_dedup - len(df)
+    if duplicates_dropped:
+        print(f"[plm-finetune] dropped {duplicates_dropped} duplicate-sequence rows "
+              f"before split ({pre_dedup} -> {len(df)} rows)")
+
+    # The class set is computed AFTER dedup so a class seen only in dropped duplicates gets no dead output neuron.
+    num_labels = 1
+    classes_ordered = None
+    if task == "classification":
+        unique_vals = df["label"].drop_duplicates().tolist()
+        num_labels = len(unique_vals)
+        classes_ordered = [str(v) for v in unique_vals]
+        df["label"] = df["label"].map({val: idx for idx, val in enumerate(unique_vals)})
+        if num_labels < 2:
+            # HF's num_labels=1 silently switches the head to regression, so refuse rather than train a degenerate model.
+            raise TamarindInputError(
+                f"After dropping {duplicates_dropped} duplicate-sequence "
+                f"row(s), only {num_labels} distinct class remain. "
+                f"Classification needs at least 2 classes -- check for "
+                f"conflicting labels on duplicate sequences in your upload."
+            )
+
+    n_rows = len(df)
+    if n_rows < 3:
+        raise TamarindInputError(
+            f"Training dataset has {n_rows} unique sequence(s) after "
+            f"deduplication -- need at least 3 rows (a training set, a "
+            f"validation set, and enough spread to fit anything). Check for "
+            f"duplicate rows in your upload, or upload a larger dataset."
+        )
+    if n_rows < 20:
+        print(f"[plm-finetune] only {n_rows} rows after dedup -- falling back to "
+              f"80/20 val-only split with no held-out test. Reported score will be "
+              f"validation (not test).")
+        stratify = df["label"] if task == "classification" else None
+        try:
+            my_train, my_valid = train_test_split(df, test_size=0.2, random_state=seed, stratify=stratify)
+        except ValueError as e:
+            print(f"[plm-finetune] small-data stratified split failed ({e}); retrying without stratify")
+            my_train, my_valid = train_test_split(df, test_size=0.2, random_state=seed)
+        my_test = None
+        split_kind = "val_only_v1_fallback"
+    else:
+        stratify_full = df["label"] if task == "classification" else None
+        try:
+            train_val, my_test = train_test_split(df, test_size=0.15, random_state=seed, stratify=stratify_full)
+        except ValueError as e:
+            print(f"[plm-finetune] stratified split failed ({e}); retrying without stratify")
+            train_val, my_test = train_test_split(df, test_size=0.15, random_state=seed)
+        stratify_tv = train_val["label"] if task == "classification" else None
+        try:
+            my_train, my_valid = train_test_split(train_val, test_size=0.1765, random_state=seed, stratify=stratify_tv)
+        except ValueError as e:
+            print(f"[plm-finetune] stratified train/val split failed ({e}); retrying without stratify")
+            my_train, my_valid = train_test_split(train_val, test_size=0.1765, random_state=seed)
+        split_kind = "train_val_test_70_15_15"
+
+    my_train = my_train.reset_index(drop=True)
+    my_valid = my_valid.reset_index(drop=True)
+    if my_test is not None:
+        my_test = my_test.reset_index(drop=True)
+    print(f"[plm-finetune] split_kind={split_kind} train={len(my_train)} val={len(my_valid)} "
+          f"test={len(my_test) if my_test is not None else 0}")
+
+    # Regression targets are z-scored with the TRAIN statistics; inference inverts it.
+    target_mean = 0.0
+    target_std = 1.0
+    if task == "regression":
+        labels = my_train["label"].astype(np.float64)
+        target_mean = float(labels.mean())
+        target_std = float(labels.std(ddof=0)) or 1.0  # a constant column must not divide by zero
+        print(f"[plm-finetune] regression z-score: mean={target_mean:.6g} std={target_std:.6g}")
+        my_train["label"] = (my_train["label"] - target_mean) / target_std
+        my_valid["label"] = (my_valid["label"] - target_mean) / target_std
+        if my_test is not None:
+            my_test["label"] = (my_test["label"] - target_mean) / target_std
+
+    # Balanced class weights, from the TRAIN split only.
+    class_weights = None
+    if task == "classification" and use_class_weights and num_labels > 1:
+        y_train = my_train["label"].to_numpy()
+        present = np.unique(y_train)
+        if len(present) == num_labels:
+            class_weights = [float(x) for x in compute_class_weight(
+                class_weight="balanced", classes=np.arange(num_labels), y=y_train)]
+            print(f"[plm-finetune] class weights (balanced): {class_weights}")
+        else:
+            missing = sorted(set(range(num_labels)) - {int(c) for c in present})
+            print(f"[plm-finetune] class weighting skipped: classes {missing} absent from train split")
+
+    return Prepared(
+        train=my_train, valid=my_valid, test=my_test, num_labels=num_labels, classes=classes_ordered,
+        target_mean=target_mean, target_std=target_std, class_weights=class_weights,
+        duplicates_dropped=duplicates_dropped, split_kind=split_kind,
+    )
