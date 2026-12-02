@@ -106,12 +106,24 @@ def logit_column_names(classes):
     return names
 
 
-def read_label_csv(path, required_columns):
-    """Read a label CSV, tolerating tab-delimited uploads (a TSV named .csv reads as one column with a comma default)."""
+# pandas' default missing-value spellings (its own table; a test checks this list against it). The built-in applied them to EVERY
+# column, so a class named "None" or "NA", or a sequence "NA", silently vanished.
+PANDAS_DEFAULT_NA = ["", "#N/A", "#N/A N/A", "#NA", "-1.#IND", "-1.#QNAN", "-NaN", "-nan", "1.#IND", "1.#QNAN", "<NA>", "N/A",
+                     "NA", "NULL", "NaN", "None", "n/a", "nan", "null"]
+
+
+def read_label_csv(path, required_columns, numeric_columns=()):
+    """Read a label CSV, tolerating tab-delimited uploads (a TSV named .csv reads as one column with a comma default).
+
+    Only the `numeric_columns` treat pandas' default spellings (NA, N/A, null, None, NaN ...) as missing, because an R export writes
+    NA for a missing measurement. Every other column is text (sequences, class labels) and reads them literally: a class called
+    "None" is a class. An empty cell is missing in both.
+    """
     parsed = {}
+    na_values = {c: (PANDAS_DEFAULT_NA if c in numeric_columns else [""]) for c in required_columns}
     for sep in (",", "\t"):
         try:
-            df = pd.read_csv(path, sep=sep)
+            df = pd.read_csv(path, sep=sep, keep_default_na=False, na_values=na_values)
         except Exception:  # noqa: BLE001
             df = None  # this delimiter cannot parse the file; try the next one
         if df is None:
@@ -145,7 +157,8 @@ def require_numeric_target(df, column, run_kind="a regression run"):
 
 def load_table(path, sequence_column, property_column, task):
     """The user's CSV as a frame, validated the way the built-in tool's input step did."""
-    df = read_label_csv(path, [sequence_column, property_column])
+    df = read_label_csv(path, [sequence_column, property_column],
+                        numeric_columns=[property_column] if task == "regression" else [])
     df = df.dropna(subset=[sequence_column, property_column])
     if task == "regression":
         require_numeric_target(df, property_column)

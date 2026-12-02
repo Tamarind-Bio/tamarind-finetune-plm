@@ -277,3 +277,46 @@ def test_numeric_strings_in_an_object_column_are_converted_before_the_zscore():
     prep = prepare(df, "sequence", "label", "regression", seed=1)
     assert prep.train["label"].dtype.kind == "f" and abs(prep.train["label"].mean()) < 1e-9
     assert np.isfinite(prep.target_mean) and prep.target_std > 0
+
+
+# ---------------------------------------------------------------------------------------------- literal NA spellings in text columns
+
+def test_the_missing_value_list_is_pandas_own_table():
+    from data_prep import PANDAS_DEFAULT_NA
+
+    try:
+        from pandas._libs.parsers import STR_NA_VALUES
+    except ImportError:
+        pytest.skip("pandas does not expose its missing-value table in this version")
+    assert set(PANDAS_DEFAULT_NA) == set(STR_NA_VALUES)
+
+
+def test_class_names_that_look_like_missing_values_are_classes(tmp_path):
+    from data_prep import load_table
+
+    labels = ["NA", "None", "null", "binder", "weak"] * 8
+    df = pd.DataFrame({"sequence": [f"ACD{i:03d}KLM" for i in range(40)], "label": labels})
+    df.loc[3, "label"] = ""  # a genuinely empty cell is still missing
+    path = write(tmp_path, df)
+    table = load_table(path, "sequence", "label", "classification")
+    assert len(table) == 39 and set(table["label"]) == {"NA", "None", "null", "binder", "weak"}
+    prep = prepare(table, "sequence", "label", "classification", seed=1)
+    assert set(prep.classes) == {"NA", "None", "null", "binder", "weak"}
+
+
+def test_a_sequence_called_na_is_kept(tmp_path):
+    from data_prep import load_table, read_label_csv
+
+    df = pd.DataFrame({"sequence": ["NA", "ACDK", "WYVK", "MKLV", "PQRS", "TTAA"], "label": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]})
+    path = write(tmp_path, df)
+    assert "NA" in load_table(path, "sequence", "label", "regression")["sequence"].tolist()
+    assert read_label_csv(path, ["sequence"])["sequence"].tolist()[0] == "NA"  # what the predictor reads
+
+
+def test_a_numeric_target_still_treats_na_spellings_as_missing(tmp_path):
+    from data_prep import load_table
+
+    df = pd.DataFrame({"sequence": [f"ACD{i:03d}KLM" for i in range(10)],
+                       "label": ["1.5", "NA", "N/A", "", "2", "3", "null", "4", "5", "6"]})
+    table = load_table(write(tmp_path, df), "sequence", "label", "regression")  # not a "non-numeric" error: those rows are dropped
+    assert len(table) == 6 and pd.api.types.is_numeric_dtype(table["label"])

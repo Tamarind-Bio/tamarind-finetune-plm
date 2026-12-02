@@ -86,6 +86,9 @@ Only what the platform forces or what tracking needs:
 - **Every class stays in the training set.** When a rare class cannot be split with stratification, the fallback split could put
   all of it in validation or test, leaving the model with a class it never trained on; here such a class gets a row swapped into
   training (split sizes do not change).
+- **Class names and sequences are read literally.** A classification label such as `NA`, `None` or `null`, or a sequence `NA`, is
+  kept (the built-in treated them as missing and silently dropped the row). Empty cells are still missing, and in a regression
+  target column `NA`, `N/A` and the like still mean a missing value, as before.
 - **Reserved output columns.** A classification class named `sequence`, `predicted` or `Predicted Class` gets its logit column
   prefixed `logit_`, so it cannot overwrite those columns.
 - **Regression runs where Spearman is undefined.** With 3 to 5 unique sequences the validation set is a single row, a constant
