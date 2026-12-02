@@ -250,3 +250,23 @@ def test_a_constant_target_still_gets_a_finite_objective(hf_home, tmp_path):
     at_best = [m for m in metrics if "test/score" in m and m.get("step") == chosen_step(run_dir)]
     assert at_best and at_best[-1]["test/score"] <= 0, "test/score must exist (negative-RMSE fallback) for a constant target"
     assert any("final/test/score" in m for m in metrics)
+
+
+def test_weights_saved_on_a_gpu_are_loaded_onto_the_cpu_first(monkeypatch):
+    """A checkpoint written by a GPU run holds CUDA tensors; torch.load without a map_location cannot restore them on a CPU-only
+    machine (the predictor supports one). There is no CUDA here to build such a file, so check the contract: the loader asks for CPU."""
+    import torch
+
+    import plm_utils
+
+    seen = {}
+
+    def fake_load(path, **kwargs):
+        seen.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(plm_utils, "load_esm_model", lambda *a, **k: (torch.nn.Linear(1, 1), "tokenizer"))  # load_esm_model returns (model, tokenizer)
+    monkeypatch.setattr(plm_utils.torch, "load", fake_load)
+    plm_utils.load_model("facebook/esm2_t6_8M_UR50D", "weights.pth", num_labels=1, method="schmirler")
+    assert str(seen.get("map_location")) == "cpu", seen
+    assert seen.get("weights_only") is True  # still the safe loader

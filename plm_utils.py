@@ -867,7 +867,9 @@ def load_model(checkpoint, filepath, num_labels=1, mixed=True, full=False, deeps
         )
 
     # Load the non-frozen parameters from the saved file
-    non_frozen_params = torch.load(filepath, weights_only=True)
+    # Tamarind-Bio/tamarind-finetune-plm: weights saved by a GPU run hold CUDA tensors, which a CPU-only machine cannot restore.
+    # Load onto the CPU; the caller moves the model to whatever device it uses.
+    non_frozen_params = torch.load(filepath, weights_only=True, map_location="cpu")
 
     # Assign the non-frozen parameters to the corresponding parameters of the model
     for param_name, param in model.named_parameters():
