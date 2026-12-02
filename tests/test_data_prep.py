@@ -268,3 +268,12 @@ def test_a_rare_class_has_a_training_row_in_the_small_data_split_too(seed):
     df["label"] = ["a"] * 11 + ["b"]  # fewer than 20 rows: the 80/20 fallback, with a singleton class
     prep = prepare(df, "sequence", "label", "classification", seed=seed)
     assert prep.test is None and set(prep.train["label"]) == {0, 1} and len(prep.valid) > 0
+
+
+def test_numeric_strings_in_an_object_column_are_converted_before_the_zscore():
+    df = make_rows(40, seed=5)
+    df["label"] = df["label"].astype(str)  # object dtype holding valid numbers: what validation accepts but cannot use as is
+    assert not pd.api.types.is_numeric_dtype(df["label"])  # text (object, or pandas' string dtype): valid numbers, not yet numbers
+    prep = prepare(df, "sequence", "label", "regression", seed=1)
+    assert prep.train["label"].dtype.kind == "f" and abs(prep.train["label"].mean()) < 1e-9
+    assert np.isfinite(prep.target_mean) and prep.target_std > 0

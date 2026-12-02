@@ -185,6 +185,10 @@ def prepare(df, sequence_column, property_column, task, seed, use_class_weights=
     """Dedup, encode classes, split, z-score regression targets, weight classes. Mirrors run_plm-finetune.py."""
     df = df[[sequence_column, property_column]].copy()
     df.columns = ["sequence", "label"]
+    if task == "regression":
+        # load_table checked that every value converts to a number; make that conversion real here, the one place labels become
+        # the model's labels. A column of numeric strings (object dtype) would otherwise fail the z-score below.
+        df["label"] = pd.to_numeric(df["label"])
 
     # Duplicate sequences leak across the split, so keep the first occurrence of each. "Duplicate" means the same MODEL INPUT:
     # sequences that differ only by O, B, U, Z, J versus X are the same after the trainer's residue rewrite, so they are
