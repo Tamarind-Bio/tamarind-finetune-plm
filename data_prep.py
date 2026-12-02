@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import mean_squared_error
 from sklearn.model_selection import train_test_split
 from sklearn.utils.class_weight import compute_class_weight
 
@@ -22,6 +23,18 @@ RATIO_MIN_UNIQUE = 20
 
 class TamarindInputError(Exception):
     """The user's input cannot be trained on; the message is shown to them."""
+
+
+def selection_score(rho, predictions, labels):
+    """The value a regression run's best epoch is chosen by, and the platform's objective.
+
+    Spearman when it exists. It is undefined (NaN) for a single validation row, for constant validation labels (a constant
+    target column) and for constant predictions, and a NaN would drop `val/score` from the run and leave the Trainer and
+    the platform to pick different epochs; then the negative RMSE (finite, higher is better) is used instead.
+    """
+    if rho is not None and np.isfinite(rho):
+        return float(rho)
+    return -float(np.sqrt(mean_squared_error(labels, predictions)))
 
 
 # Columns the predictor always writes, so a class cannot also be named one of them.

@@ -9,8 +9,9 @@ Faithful port. The edits, each marked "Tamarind-Bio/tamarind-finetune-plm:" belo
     deepspeed=True (the built-in referenced a `ds_config` that is not defined in this module, so it failed);
   * compute_metrics also returns `score`: Spearman for regression, balanced accuracy for classification, which is
     exactly the metric the built-in selected the best epoch by, so one objective (`val/score`) covers both tasks;
-    `metric_for_best_model` is now `score`. The one case where that differs from the built-in: a regression validation
-    set of a single row (3 to 5 unique sequences), where Spearman is undefined (NaN) and `score` is the negative RMSE.
+    `metric_for_best_model` is now `score`. It differs from the built-in only where Spearman is undefined (NaN): a
+    single-row validation set (3 to 5 unique sequences), constant validation labels, or constant predictions, where `score`
+    is the negative RMSE (data_prep.selection_score).
 """
 import os
 import os.path
@@ -47,6 +48,7 @@ from tqdm import tqdm
 import random
 
 from scipy import stats
+from data_prep import selection_score  # Tamarind-Bio/tamarind-finetune-plm: one rule for the selection score
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -760,19 +762,17 @@ def train_per_protein(
         # in the val_metrics reader that picks the best epoch.
         n = len(preds)
         if n < 2:
-            return {
-                "spearmanr": float("nan"),
-                # Spearman is undefined for a single validation row (3 to 5 unique sequences): select on the negative RMSE
-                # instead (finite, higher is better), so every evaluation still has an objective and a best epoch exists.
-                "score": -float(np.sqrt(mean_squared_error(y, preds))),
-                "pearsonr": float("nan"),
-                "mae": mean_absolute_error(y, preds),
-                "rmse": float(np.sqrt(mean_squared_error(y, preds))),
-            }
+            rho, pearson = float("nan"), float("nan")
+        else:
+            rho = stats.spearmanr(preds, y).correlation
+            pearson = stats.pearsonr(preds, y).statistic
         return {
-            "spearmanr": stats.spearmanr(preds, y).correlation,
-            "score": stats.spearmanr(preds, y).correlation,  # Tamarind: the objective, == selection metric
-            "pearsonr": stats.pearsonr(preds, y).statistic,
+            "spearmanr": rho,
+            # Tamarind-Bio/tamarind-finetune-plm: the objective and the selection metric. Spearman, unless it is undefined (a
+            # single validation row, constant validation labels, or constant predictions), when it is the negative RMSE, so
+            # every evaluation has a finite objective and a best epoch exists.
+            "score": selection_score(rho, preds, y),
+            "pearsonr": pearson,
             "mae": mean_absolute_error(y, preds),
             "rmse": float(np.sqrt(mean_squared_error(y, preds))),
         }

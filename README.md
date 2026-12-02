@@ -81,8 +81,9 @@ Only what the platform forces or what tracking needs:
   same rewrite when predicting (the `sequence` column of the output still shows your own sequence).
 - **Reserved output columns.** A classification class named `sequence`, `predicted` or `Predicted Class` gets its logit column
   prefixed `logit_`, so it cannot overwrite those columns.
-- **Very small regression sets.** With 3 to 5 unique sequences the validation set is a single row and Spearman is undefined, so
-  the best epoch is chosen by the negative RMSE instead (a finite score); every other case is chosen exactly as in the built-in.
+- **Regression runs where Spearman is undefined.** With 3 to 5 unique sequences the validation set is a single row, a constant
+  target column makes every validation label equal, and a model can predict a constant: Spearman is undefined in all three, so the
+  best epoch is chosen by the negative RMSE instead (a finite score); every other case is chosen exactly as in the built-in.
 - **Not carried over**: the optional embeddings export and the training-history PNG.
 - A trained model's weights directory holds `model.pth` and `run_metadata.json`.
 

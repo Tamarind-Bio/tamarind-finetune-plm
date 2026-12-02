@@ -55,10 +55,13 @@ def synthetic_rows(n, seed=0):
     return rows
 
 
-def train_run(hf_home, work, n_rows, epochs, data_seed=0, learning_rate="1e-3"):
+def train_run(hf_home, work, n_rows, epochs, data_seed=0, learning_rate="1e-3", constant_label=None):
     """Run train.py in a subprocess on a synthetic regression table; returns the run directory."""
     csv = work / "train.csv"
-    pd.DataFrame(synthetic_rows(n_rows, data_seed), columns=["sequence", "label"]).to_csv(csv, index=False)
+    table = pd.DataFrame(synthetic_rows(n_rows, data_seed), columns=["sequence", "label"])
+    if constant_label is not None:
+        table["label"] = constant_label
+    table.to_csv(csv, index=False)
     run_dir = work / "run"
     env = run_env(
         hf_home, work, TAMARIND_RUN_DIR=str(run_dir), esmModel=BASE, epochs=str(epochs), batchSize="4", gradientAccumulation="1",
@@ -231,3 +234,14 @@ def test_a_tiny_regression_set_still_gets_a_finite_objective(hf_home, tmp_path):
         cwd=ROOT, capture_output=True, text=True, check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_constant_target_still_gets_a_finite_objective(hf_home, tmp_path):
+    """A constant target column is supported: every validation label is equal, so Spearman is undefined at every epoch even
+    with many validation rows. The objective must still exist at every evaluation, and the registered epoch must be the one
+    the Trainer restores."""
+    run_dir = train_run(hf_home, tmp_path, n_rows=40, epochs=3, constant_label=3.0)
+    evals = [m for m in jsonl(run_dir / "metrics.jsonl") if "val/loss" in m and "step" in m]
+    assert len(evals) == 3 and all(isinstance(m.get("val/score"), float) for m in evals), evals
+    assert all(m["val/score"] <= 0 for m in evals)  # the negative-RMSE fallback, not a correlation
+    assert restored_step(run_dir) == chosen_step(run_dir)

@@ -189,3 +189,30 @@ def test_ordinary_class_names_are_left_alone():
 
     assert logit_column_names(["low", "mid", "high"]) == ["low", "mid", "high"]
     assert logit_column_names([0, 1]) == ["0", "1"]
+
+
+# ---------------------------------------------------------------------------------------------- the regression selection score
+
+def test_selection_score_is_spearman_when_it_exists():
+    from data_prep import selection_score
+
+    assert selection_score(0.42, [1.0, 2.0, 3.0], [1.0, 3.0, 2.0]) == 0.42
+
+
+@pytest.mark.parametrize(
+    "preds,labels,why",
+    [
+        ([0.5], [1.5], "a single validation row"),
+        ([1.0, 2.0, 3.0, 4.0], [5.0, 5.0, 5.0, 5.0], "constant validation labels"),
+        ([5.0, 5.0, 5.0, 5.0], [1.0, 2.0, 3.0, 4.0], "constant predictions"),
+    ],
+)
+def test_selection_score_falls_back_to_negative_rmse_whenever_spearman_is_undefined(preds, labels, why):
+    from scipy import stats
+
+    from data_prep import selection_score
+
+    rho = stats.spearmanr(preds, labels).correlation if len(preds) > 1 else float("nan")
+    assert not np.isfinite(rho), why  # the premise: Spearman really is undefined here
+    expected = -float(np.sqrt(np.mean((np.array(preds) - np.array(labels)) ** 2)))
+    assert selection_score(rho, preds, labels) == pytest.approx(expected) and np.isfinite(expected)
