@@ -240,11 +240,15 @@ def test_sequences_that_differ_only_by_rare_residues_are_duplicates_before_the_s
     assert pd.concat([prep.train, prep.valid, prep.test])["sequence"].str.startswith("X").all()  # first spelling kept, as typed
 
 
-def test_sequences_the_model_truncates_to_the_same_input_are_duplicates():
+@pytest.mark.parametrize("prefix, tokens", [
+    pytest.param("", 0, id="plain residues"),
+    pytest.param("**", 1, id="a two-character unreadable run is one token"),
+])
+def test_sequences_the_model_truncates_to_the_same_input_are_duplicates(prefix, tokens):
     from data_prep import MAX_RESIDUES, model_input_key
 
-    prefix = "A" * MAX_RESIDUES
-    df = pd.DataFrame({"sequence": [prefix + "C" * 50, prefix + "W" * 80, prefix[:-1] + "D"] + [f"AC{'D' * i}" for i in range(1, 30)],
+    full = prefix + "A" * (MAX_RESIDUES - tokens)  # exactly the 1022 tokens the model reads
+    df = pd.DataFrame({"sequence": [full + "C" * 50, full + "W" * 80, full[:-1] + "D"] + [f"AC{'D' * i}" for i in range(1, 30)],
                        "label": np.random.default_rng(0).normal(size=32)})
     assert df["sequence"].is_unique and model_input_key(df["sequence"]).duplicated().sum() == 1  # the first two share a model input
     prep = prepare(df, "sequence", "label", "regression", seed=1)
@@ -291,17 +295,20 @@ def test_the_missing_value_list_is_pandas_own_table():
     assert set(PANDAS_DEFAULT_NA) == set(STR_NA_VALUES)
 
 
-def test_class_names_that_look_like_missing_values_are_classes(tmp_path):
+@pytest.mark.parametrize("names, blank_row", [
+    pytest.param(["NA", "None", "null", "binder", "weak"], True, id="missing-value spellings are class names"),
+    pytest.param(["001", "1", "01", "2", "2.0"], False, id="numeric formatting is part of the name"),
+])
+def test_class_names_are_read_as_typed(tmp_path, names, blank_row):
     from data_prep import load_table
 
-    labels = ["NA", "None", "null", "binder", "weak"] * 8
-    df = pd.DataFrame({"sequence": make_rows(40)["sequence"].tolist(), "label": labels})
-    df.loc[3, "label"] = ""  # a genuinely empty cell is still missing
-    path = write(tmp_path, df)
-    table = load_table(path, "sequence", "label", "classification")
-    assert len(table) == 39 and set(table["label"]) == {"NA", "None", "null", "binder", "weak"}
+    df = pd.DataFrame({"sequence": make_rows(40)["sequence"].tolist(), "label": names * 8})
+    if blank_row:
+        df.loc[3, "label"] = ""  # a genuinely empty cell is still missing
+    table = load_table(write(tmp_path, df), "sequence", "label", "classification")
+    assert len(table) == 40 - blank_row and set(table["label"]) == set(names)
     prep = prepare(table, "sequence", "label", "classification", seed=1)
-    assert set(prep.classes) == {"NA", "None", "null", "binder", "weak"}
+    assert set(prep.classes) == set(names)  # the model can return the labels exactly as they were uploaded
 
 
 def test_a_sequence_called_na_is_kept(tmp_path):
@@ -311,18 +318,6 @@ def test_a_sequence_called_na_is_kept(tmp_path):
     path = write(tmp_path, df)
     assert "NA" in load_table(path, "sequence", "label", "regression")["sequence"].tolist()
     assert read_label_csv(path, ["sequence"])["sequence"].tolist()[0] == "NA"  # what the predictor reads
-
-
-def test_class_names_that_differ_only_in_numeric_formatting_stay_separate_classes(tmp_path):
-    from data_prep import load_table
-
-    labels = ["001", "1", "01", "2", "2.0"] * 8  # five distinct spellings; read as numbers they would be two (1 and 2)
-    df = pd.DataFrame({"sequence": make_rows(40)["sequence"].tolist(), "label": labels})
-    path = write(tmp_path, df)
-    table = load_table(path, "sequence", "label", "classification")
-    assert table["label"].nunique() == 5
-    prep = prepare(table, "sequence", "label", "classification", seed=1)
-    assert sorted(prep.classes) == ["001", "01", "1", "2", "2.0"]  # the model can return the labels as they were uploaded
 
 
 def test_the_real_residue_alphabet_reads_the_same_in_every_case():
@@ -343,15 +338,6 @@ def test_characters_the_tokenizer_cannot_read_are_one_unknown_token_per_run():
     assert model_input_key(pd.Series(["ACD", "AC D", "AC\tD", " ACD "])).nunique() == 1  # whitespace is dropped
     other = model_input_key(pd.Series(["AC*D", "ACD", "AC* *D", "A*C*D"]))
     assert other.nunique() == 4  # no run at all, two runs split by whitespace, and two runs split by residues are all different
-
-
-def test_the_truncation_counts_tokens_not_characters():
-    from data_prep import MAX_RESIDUES, model_input_key
-
-    # A two-character unreadable run is ONE token, so this sequence has room for 1021 residues after it, not 1020.
-    long_a = "**" + "A" * (MAX_RESIDUES - 1) + "C"
-    long_b = "*" + "A" * (MAX_RESIDUES - 1) + "W"
-    assert model_input_key(pd.Series([long_a, long_b])).nunique() == 1  # the C and the W are token 1023: the model never sees them
 
 
 def test_a_numeric_target_still_treats_na_spellings_as_missing(tmp_path):
