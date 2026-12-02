@@ -10,12 +10,13 @@ import os
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import tamarind as tm
 import torch
 from torch.utils.data import DataLoader
 
-from data_prep import TamarindInputError, read_label_csv
-from plm_utils import create_dataset, load_model
+from data_prep import TamarindInputError, logit_column_names, read_label_csv
+from plm_utils import _preprocess_sequences, create_dataset, load_model
 
 METADATA_FILE = "run_metadata.json"
 
@@ -67,8 +68,12 @@ class PlmModel:
         if not sequences:
             raise TamarindInputError(f"The column '{column}' holds no sequences.")
 
+        # The trainer rewrote O, B, U, Z, J to X (and spaced or prefixed T5 inputs) before tokenising every training,
+        # validation and test sequence, so do exactly the same here (the built-in inference skipped this). The output
+        # keeps the user's own sequences.
+        model_input = _preprocess_sequences(pd.DataFrame({"sequence": sequences}), self.meta["baseModel"])["sequence"].tolist()
         # Global padding, as the built-in: this DataLoader has no padding collator.
-        dataset = create_dataset(self.tokenizer, sequences, [0] * len(sequences), padding=True)
+        dataset = create_dataset(self.tokenizer, model_input, [0] * len(sequences), padding=True)
         dataset = dataset.with_format("torch", device=self.device)
         loader = DataLoader(dataset, batch_size=16, shuffle=False)
         logits = []
@@ -82,9 +87,10 @@ class PlmModel:
             values = np.array(logits).flatten() * float(self.meta.get("targetStd") or 1.0) + float(self.meta.get("targetMean") or 0.0)
             return [{"sequence": s, "predicted": float(v)} for s, v in zip(sequences, values)]
         rows = []
+        columns = logit_column_names(self.classes)  # a class named like a reserved column gets a `logit_` prefix
         for s, row in zip(sequences, logits):
             best = int(np.argmax(row))
             # One RAW logit column per class (no softmax), as the built-in; `predicted` is the winning class index.
             rows.append({"sequence": s, "predicted": best, "Predicted Class": self.classes[best],
-                         **{name: float(v) for name, v in zip(self.classes, row)}})
+                         **{name: float(v) for name, v in zip(columns, row)}})
         return rows

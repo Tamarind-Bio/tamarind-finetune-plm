@@ -24,6 +24,24 @@ class TamarindInputError(Exception):
     """The user's input cannot be trained on; the message is shown to them."""
 
 
+# Columns the predictor always writes, so a class cannot also be named one of them.
+RESERVED_OUTPUT_COLUMNS = ("sequence", "predicted", "Predicted Class")
+
+
+def logit_column_names(classes):
+    """One output column per class for its raw logit: the class's own name, unless that is a reserved column or another
+    class's column, in which case it is prefixed `logit_` (a class named `predicted` must not overwrite the prediction)."""
+    taken = set(RESERVED_OUTPUT_COLUMNS)
+    names = []
+    for cls in classes:
+        name = str(cls)
+        while name in taken:
+            name = f"logit_{name}"
+        taken.add(name)
+        names.append(name)
+    return names
+
+
 def read_label_csv(path, required_columns):
     """Read a label CSV, tolerating tab-delimited uploads (a TSV named .csv reads as one column with a comma default)."""
     parsed = {}

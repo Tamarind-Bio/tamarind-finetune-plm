@@ -35,7 +35,10 @@ from pathlib import Path
 
 NAME_OK = re.compile(r"^[A-Za-z0-9_./:-]{1,100}$")
 HP_NAME_OK = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
-GPUS = {"None", "T4", "L4", "L40S", "A100"}
+# The backend reads a submit that sets one of these as attaching a finetuned model, so a tool WITH A PREDICTOR (every repo here)
+# may not use them for a training input or hyperparameter (tamarind-website custom_tool_finetune.py, MODEL_SETTING_NAMES).
+RESERVED_NAMES = {"model", "modelId", "baseModel", "trainingJob", "task"}
+GPUS ={"None", "T4", "L4", "L40S", "A100"}
 MEMORY = {"8Gi", "12Gi", "24Gi", "32Gi", "48Gi", "64Gi", "90Gi", "96Gi", "180Gi"}
 MAX_SERIES, MAX_POINTS, MAX_HP, MAX_TIMEOUT_HOURS, MAX_PLOTS = 64, 20000, 50, 24.0, 12
 SPEC_HELPERS = {"Float", "Int", "Str", "Bool", "Choice"}
@@ -255,6 +258,9 @@ def check_training_kw(where: str, kw: ast.keyword) -> None:
         for name in names:
             if not isinstance(name, str) or not HP_NAME_OK.match(name):
                 fail(f"{where} hyperparameter name {name!r} must match ^[A-Za-z][A-Za-z0-9_]*$")
+            elif name in RESERVED_NAMES:
+                fail(f"{where} hyperparameter name {name!r} is reserved by the platform for attaching a finetuned model "
+                     f"(reserved: {sorted(RESERVED_NAMES)}); rename it")
     elif kw.arg == "objective":
         value = ast.literal_eval(kw.value)
         if not (isinstance(value, (tuple, list)) and len(value) == 2 and value[1] in ("max", "min") and isinstance(value[0], str) and NAME_OK.match(value[0])):
@@ -291,6 +297,21 @@ def parse_objective(text: str | None):
     return metric, mode
 
 
+def check_config(path: Path) -> None:
+    """config.json: no training input may carry a name the platform reserves for attaching a finetuned model."""
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        fail(f"{path.name} cannot be read as JSON: {exc}")
+        return
+    names = [i.get("name") for i in document.get("inputs", []) if isinstance(i, dict)]
+    bad = sorted(n for n in names if n in RESERVED_NAMES)
+    if bad:
+        fail(f"{path.name} input name(s) {bad} are reserved by the platform (reserved: {sorted(RESERVED_NAMES)}); rename them")
+    else:
+        ok(f"{path.name}: {len(names)} input name(s), none reserved")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check a finetuning run's output against the Tamarind platform contract.")
     parser.add_argument("run_dir", type=Path)
@@ -298,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--artifact", default="model", help="artifact directory name under RUN_DIR (default: model)")
     parser.add_argument("--require-file", action="append", default=[], help="a file the registered directory must contain (repeatable)")
     parser.add_argument("--source", nargs="*", default=[], type=Path, help="python files whose @tm decorators are checked")
+    parser.add_argument("--config", type=Path, help="config.json whose input names are checked against the reserved names")
     parser.add_argument("--predictions", type=Path)
     parser.add_argument("--columns", default="", help="comma-separated declared output columns")
     args = parser.parse_args(argv)
@@ -310,6 +332,8 @@ def main(argv: list[str] | None = None) -> int:
     check_checkpoints(args.run_dir, parse_objective(args.objective), args.artifact, args.require_file)
     for source in args.source:
         check_source(source)
+    if args.config:
+        check_config(args.config)
     if args.predictions:
         check_predictions(args.predictions, [c for c in args.columns.split(",") if c])
     print(f"\n{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")

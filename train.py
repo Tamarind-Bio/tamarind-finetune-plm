@@ -75,13 +75,21 @@ def _best_step(history):
     return int(max(scored, key=lambda e: e["eval_score"])["step"])
 
 
+def _restored_step(state):
+    """The step of the model the Trainer holds after training (it reloads its best epoch at the end)."""
+    step = getattr(state, "best_global_step", None)
+    if step is None and getattr(state, "best_model_checkpoint", None):
+        step = int(str(state.best_model_checkpoint).rsplit("-", 1)[-1])
+    return step
+
+
 @tm.training_run(
     gpu="L40S",
     memory="24Gi",
     cpu=3,
     timeout_hours=24,
     hyperparameters={
-        "baseModel": tm.Choice(
+        "esmModel": tm.Choice(
             "facebook/esm2_t33_650M_UR50D",
             ["facebook/esm2_t6_8M_UR50D", "facebook/esm2_t12_35M_UR50D",
              "facebook/esm2_t30_150M_UR50D", "facebook/esm2_t33_650M_UR50D"],
@@ -125,10 +133,10 @@ def _best_step(history):
 )
 def main():
     hp = tm.hyperparameters()
-    task = os.environ.get("task") or "regression"
+    task = os.environ.get("dataType") or "regression"
     sequence_column = os.environ.get("sequenceColumn") or "sequence"
     property_column = os.environ.get("propertyColumn") or "label"
-    base_model = hp["baseModel"]
+    base_model = hp["esmModel"]
 
     table = load_table(_input_csv(), sequence_column, property_column, task)
     prep = prepare(table, sequence_column, property_column, task, seed=hp["seed"], use_class_weights=hp["useClassWeights"])
@@ -209,6 +217,11 @@ def main():
     )
 
     best_step = _best_step(trainer.state.log_history)
+    restored_step = _restored_step(trainer.state)
+    print(f"[plm-finetune] best epoch by val/score: step {best_step}; the model held after training is step {restored_step}",
+          flush=True)
+    if restored_step is not None:
+        tm.log({"final/restored_step": float(restored_step)})  # must equal the registered checkpoint's step
     if test_set is not None:
         scores, preds, labels = _test_metrics(trainer, test_set, prep, task)
         print(f"[plm-finetune] TEST metrics: {scores}", flush=True)

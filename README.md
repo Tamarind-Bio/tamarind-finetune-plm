@@ -22,17 +22,17 @@ You provide a CSV with a sequence column and a property column, pick `regression
 
 | Input | Meaning |
 |---|---|
-| Data Type (`task`) | `regression` or `classification` |
+| Data Type (`dataType`) | `regression` or `classification` |
 | Training Data (`csvFile`) | a CSV, comma- or tab-separated, one row per sequence |
 | Sequence Column (`sequenceColumn`) | name of the sequence column, default `sequence` |
 | Property Column (`propertyColumn`) | name of the column to predict, default `label` |
 
 ### Hyperparameters
 
-`baseModel`, `trainingMode`, `epochs` (20), `learningRate` (3e-4), `batchSize` (1), `gradientAccumulation` (8),
+`esmModel`, `trainingMode`, `epochs` (20), `learningRate` (3e-4), `batchSize` (1), `gradientAccumulation` (8),
 `valBatchSize` (16), `dropout` (0.0), `seed` (42), `mixedPrecision` (true), `loraRank` (blank = the mode's default),
 `useClassWeights` (false, classification only), `earlyStoppingPatience` (5). The numbers and the two dropdowns
-(`baseModel`, `trainingMode`) are sweep axes in Experiments; the two on/off switches are not.
+(`esmModel`, `trainingMode`) are sweep axes in Experiments; the two on/off switches are not.
 
 The seed also seeds the train / validation / test split, so a sweep over `seed` changes the held-out rows and the runs are
 then not scored on the same data; sweep the other settings to compare runs fairly.
@@ -64,6 +64,7 @@ directory; everything it used to read from a database row is in `run_metadata.js
 
 Only what the platform forces or what tracking needs:
 
+- **Two settings are renamed**: the base model choice `baseModel` is now `esmModel`, and the data type `task` is now `dataType`. The platform reserves the names `model`, `modelId`, `baseModel`, `trainingJob` and `task` for attaching a finetuned model to a job, and refuses a tool with a predictor whose inputs or hyperparameters use them.
 - **Base models**: ESM-2 8M, 35M, 150M and 650M. The built-in also offers ESM-2 3B, ProtT5-XL and ProstT5; their weights are
   not baked into this image yet. The T5 code paths are kept but cannot be reached from the form.
 - **DeepSpeed is not offered.** In the built-in tool the option referenced a `ds_config` that is not defined in the module that
@@ -75,6 +76,13 @@ Only what the platform forces or what tracking needs:
   rank and class-weight fields are always visible (the built-in hid them depending on the mode and task).
 - **Classification output**: adds `predicted` (the class index) to the per-class logit columns, because a predictor declares
   fixed output columns. The dummy `label` column and the leftover index column of the built-in are dropped.
+- **Prediction reads rare residues as training does.** Training rewrites `O`, `B`, `U`, `Z` and `J` to `X` before the model sees a
+  sequence; the built-in inference did not, so the same sequence could score differently when served. This tool applies the
+  same rewrite when predicting (the `sequence` column of the output still shows your own sequence).
+- **Reserved output columns.** A classification class named `sequence`, `predicted` or `Predicted Class` gets its logit column
+  prefixed `logit_`, so it cannot overwrite those columns.
+- **Very small regression sets.** With 3 to 5 unique sequences the validation set is a single row and Spearman is undefined, so
+  the best epoch is chosen by the negative RMSE instead (a finite score); every other case is chosen exactly as in the built-in.
 - **Not carried over**: the optional embeddings export and the training-history PNG.
 - A trained model's weights directory holds `model.pth` and `run_metadata.json`.
 

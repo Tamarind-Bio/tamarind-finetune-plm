@@ -8,8 +8,9 @@ Faithful port. The edits, each marked "Tamarind-Bio/tamarind-finetune-plm:" belo
     epoch instead of once (tracking only; evaluation and checkpoint selection are unchanged), and a refusal of
     deepspeed=True (the built-in referenced a `ds_config` that is not defined in this module, so it failed);
   * compute_metrics also returns `score`: Spearman for regression, balanced accuracy for classification, which is
-    exactly the metric HF already selects the best epoch by (`metric_for_best_model`), so one objective
-    (`val/score`) covers both tasks.
+    exactly the metric the built-in selected the best epoch by, so one objective (`val/score`) covers both tasks;
+    `metric_for_best_model` is now `score`. The one case where that differs from the built-in: a regression validation
+    set of a single row (3 to 5 unique sequences), where Spearman is undefined (NaN) and `score` is the negative RMSE.
 """
 import os
 import os.path
@@ -712,7 +713,10 @@ def train_per_protein(
         # Best-model selection metric per task. Regression: Spearman (bigger is
         # better). Classification (v2): balanced_accuracy — plain accuracy
         # picked majority-class-collapsed epochs on unbalanced sets (audit d).
-        metric_for_best_model="spearmanr" if num_labels == 1 else "balanced_accuracy",
+        # Tamarind-Bio/tamarind-finetune-plm: select by `score`, which equals spearmanr (regression) or balanced_accuracy
+        # (classification) in every case the built-in handled, and stays finite when a regression validation set has a single
+        # row (see compute_metrics), so the best epoch HF restores is the one the platform registers.
+        metric_for_best_model="score",
         greater_is_better=True,
         learning_rate=lr,
         per_device_train_batch_size=batch,
@@ -758,7 +762,9 @@ def train_per_protein(
         if n < 2:
             return {
                 "spearmanr": float("nan"),
-                "score": float("nan"),  # Tamarind: the objective, == selection metric
+                # Spearman is undefined for a single validation row (3 to 5 unique sequences): select on the negative RMSE
+                # instead (finite, higher is better), so every evaluation still has an objective and a best epoch exists.
+                "score": -float(np.sqrt(mean_squared_error(y, preds))),
                 "pearsonr": float("nan"),
                 "mae": mean_absolute_error(y, preds),
                 "rmse": float(np.sqrt(mean_squared_error(y, preds))),

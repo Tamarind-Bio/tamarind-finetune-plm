@@ -46,20 +46,23 @@ def run_env(hf_home, work, **extra):
     }
 
 
-@pytest.fixture(scope="module")
-def trained(tmp_path_factory, hf_home):
-    work = tmp_path_factory.mktemp("run")
-    rng = random.Random(0)
+def synthetic_rows(n, seed=0):
+    rng = random.Random(seed)
     rows = []
-    for _ in range(80):
+    for _ in range(n):
         seq = "".join(rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(rng.randint(15, 30)))
         rows.append((seq, 10 * seq.count("L") / len(seq) + rng.gauss(0, 0.1)))
+    return rows
+
+
+def train_run(hf_home, work, n_rows, epochs, data_seed=0, learning_rate="1e-3"):
+    """Run train.py in a subprocess on a synthetic regression table; returns the run directory."""
     csv = work / "train.csv"
-    pd.DataFrame(rows, columns=["sequence", "label"]).to_csv(csv, index=False)
+    pd.DataFrame(synthetic_rows(n_rows, data_seed), columns=["sequence", "label"]).to_csv(csv, index=False)
     run_dir = work / "run"
     env = run_env(
-        hf_home, work, TAMARIND_RUN_DIR=str(run_dir), baseModel=BASE, epochs="3", batchSize="4", gradientAccumulation="1",
-        valBatchSize="8", mixedPrecision="false", learningRate="1e-3", task="regression", csvFile=str(csv),
+        hf_home, work, TAMARIND_RUN_DIR=str(run_dir), esmModel=BASE, epochs=str(epochs), batchSize="4", gradientAccumulation="1",
+        valBatchSize="8", mixedPrecision="false", learningRate=learning_rate, dataType="regression", csvFile=str(csv),
         sequenceColumn="sequence", propertyColumn="label", earlyStoppingPatience="5",
     )
     # Hide Apple's MPS device before anything imports torch-based libraries: on a Mac the HF Trainer would otherwise pick MPS
@@ -69,7 +72,24 @@ def trained(tmp_path_factory, hf_home):
     done = subprocess.run([sys.executable, "-c", runner], cwd=ROOT, env=env, capture_output=True, text=True, check=False,
                           timeout=1500)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
-    return run_dir, work
+    return run_dir
+
+
+@pytest.fixture(scope="module")
+def trained(tmp_path_factory, hf_home):
+    work = tmp_path_factory.mktemp("run")
+    return train_run(hf_home, work, n_rows=80, epochs=3), work
+
+
+def restored_step(run_dir):
+    summary = [m for m in jsonl(run_dir / "metrics.jsonl") if "final/restored_step" in m]
+    assert summary, "train.py must log final/restored_step"
+    return int(summary[-1]["final/restored_step"])
+
+
+def chosen_step(run_dir):
+    _, record = cc.chosen_checkpoint(jsonl(run_dir / "checkpoints.jsonl"), ("val/score", "max"), run_dir)
+    return int(record["step"])
 
 
 def jsonl(path):
@@ -118,13 +138,15 @@ def test_the_registered_checkpoint_is_complete(trained):
     meta = json.loads((Path(chosen) / "run_metadata.json").read_text())
     assert meta["baseModel"] == BASE and meta["method"] == "schmirler" and meta["loraRank"] == 4 and meta["targetStd"] > 0
     assert (Path(chosen) / "model.pth").stat().st_size > 0
+    # The model the Trainer ends up holding (and scores on the test set) IS the checkpoint the platform registers.
+    assert restored_step(run_dir) == chosen_step(run_dir)
 
 
-def serve(weights, out, work, hf_home, run_dir):
-    """Run the predictor exactly as the platform does: the SDK's predict entry, on the test rows the trainer scored."""
+def serve(weights, out, work, hf_home, csv):
+    """Run the predictor exactly as the platform does: the SDK's predict entry, on one CSV with a `sequence` column."""
     return subprocess.run(
         [sys.executable, "-m", "tamarind.finetune", "predict", "--predictor", "predictor.py:PlmModel", "--weights", str(weights),
-         "--inputs", json.dumps({"csvFile": str(run_dir / "test_predictions.csv"), "sequenceColumn": "sequence"}),
+         "--inputs", json.dumps({"csvFile": str(csv), "sequenceColumn": "sequence"}),
          "--out", str(out)],
         cwd=ROOT, env=run_env(hf_home, work, TAMARIND_RUN_DIR=str(work / "predict_run")), capture_output=True, text=True,
         check=False, timeout=900,
@@ -136,7 +158,7 @@ def test_the_predictor_reproduces_the_trainers_own_test_predictions(trained, hf_
     chosen, _ = cc.chosen_checkpoint(jsonl(run_dir / "checkpoints.jsonl"), ("val/score", "max"), run_dir)
     expected = pd.read_csv(run_dir / "test_predictions.csv")
     out = work / "predictions.csv"
-    done = serve(chosen, out, work, hf_home, run_dir)
+    done = serve(chosen, out, work, hf_home, run_dir / "test_predictions.csv")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     got = pd.read_csv(out)
     assert list(got["sequence"]) == list(expected["sequence"]) and len(got) == len(expected) > 0
@@ -169,6 +191,43 @@ def test_the_predictor_really_reads_the_checkpoint(trained, hf_home):
     state[heads[0]] = torch.zeros_like(state[heads[0]])
     torch.save(state, broken / "model.pth")
     out = work / "predictions_broken.csv"
-    done = serve(broken, out, work, hf_home, run_dir)
+    done = serve(broken, out, work, hf_home, run_dir / "test_predictions.csv")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     assert pd.read_csv(out)["predicted"].nunique() == 1  # zero weights leave only the bias, the same for every sequence
+
+
+def test_rare_residues_are_read_as_x_exactly_as_in_training(trained, hf_home):
+    """Training rewrites O, B, U, Z, J to X before tokenising; the served model must see the same tokens."""
+    run_dir, work = trained
+    chosen, _ = cc.chosen_checkpoint(jsonl(run_dir / "checkpoints.jsonl"), ("val/score", "max"), run_dir)
+    stem = "ACDE{}GHIKLMNPQRS"
+    csv = work / "rare_residues.csv"
+    pd.DataFrame({"sequence": [stem.format(r) for r in "XBUZOJ"]}).to_csv(csv, index=False)
+    out = work / "predictions_rare.csv"
+    done = serve(chosen, out, work, hf_home, csv)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    got = pd.read_csv(out)
+    assert list(got["sequence"]) == [stem.format(r) for r in "XBUZOJ"]  # the output keeps the user's own sequences
+    assert np.ptp(got["predicted"].to_numpy()) < 1e-6, got["predicted"].tolist()  # all six are the same X sequence to the model
+
+
+def test_a_tiny_regression_set_still_gets_a_finite_objective(hf_home, tmp_path):
+    """Five unique rows leave ONE validation row, where Spearman is undefined: val/score must still exist at every
+    evaluation so the platform registers the best checkpoint, not just the latest."""
+    # This table and learning rate were picked by search: the validation score improves every epoch (-1.32, -0.40, -0.24,
+    # -0.06), so the best epoch is the last, never the first.
+    run_dir = train_run(hf_home, tmp_path, n_rows=5, epochs=4, data_seed=1, learning_rate="1e-2")
+    metrics = jsonl(run_dir / "metrics.jsonl")
+    evals = [m for m in metrics if "val/loss" in m and "step" in m]
+    assert len(evals) == 4 and all(isinstance(m.get("val/score"), float) for m in evals), evals
+    # Sensitivity guard: the check below only means something if the best epoch is not the first (which is the epoch a
+    # NaN selection metric would restore). If training dynamics ever change that, fail loudly instead of going vacuous.
+    assert chosen_step(run_dir) != evals[0]["step"], [m["val/score"] for m in evals]
+    assert all("val/score" in c["metrics"] for c in jsonl(run_dir / "checkpoints.jsonl"))
+    assert restored_step(run_dir) == chosen_step(run_dir)  # HF restored the epoch the platform registers, not epoch 1
+    done = subprocess.run(
+        [sys.executable, "dev/check_conformance.py", str(run_dir), "--objective", "val/score:max",
+         "--require-file", "model.pth", "--require-file", "run_metadata.json"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr

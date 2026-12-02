@@ -165,3 +165,27 @@ def test_a_singleton_class_falls_back_to_an_unstratified_split():
     df["label"] = labels
     prep = prepare(df, "sequence", "label", "classification", seed=1)
     assert prep.split_kind == "train_val_test_70_15_15" and prep.test is not None
+
+
+# ---------------------------------------------------------------------------------------------- predictor output columns
+
+def test_a_class_named_like_a_reserved_output_column_cannot_overwrite_it():
+    from data_prep import RESERVED_OUTPUT_COLUMNS, logit_column_names
+
+    names = logit_column_names(["predicted", "sequence", "Predicted Class", "benign"])
+    assert names == ["logit_predicted", "logit_sequence", "logit_Predicted Class", "benign"]
+    assert not set(names) & set(RESERVED_OUTPUT_COLUMNS) and len(set(names)) == len(names)
+
+
+def test_logit_columns_stay_unique_even_when_a_class_already_has_the_prefixed_name():
+    from data_prep import logit_column_names
+
+    names = logit_column_names(["predicted", "logit_predicted", "logit_logit_predicted"])
+    assert len(set(names)) == 3 and "predicted" not in names
+
+
+def test_ordinary_class_names_are_left_alone():
+    from data_prep import logit_column_names
+
+    assert logit_column_names(["low", "mid", "high"]) == ["low", "mid", "high"]
+    assert logit_column_names([0, 1]) == ["0", "1"]
