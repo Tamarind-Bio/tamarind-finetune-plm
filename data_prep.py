@@ -8,6 +8,7 @@ Ported from tamarind-utils @ 902329d6f, faithfully:
 
 from __future__ import annotations
 
+import string
 from dataclasses import dataclass
 
 import numpy as np
@@ -26,26 +27,49 @@ class TamarindInputError(Exception):
 
 
 RARE_RESIDUES = "OBUZJ"
+_UPPERCASE = {ord(lower): upper for lower, upper in zip(string.ascii_lowercase, string.ascii_uppercase)}
 
 
 def normalize_residues(sequences):
-    """The residue rewrite the trainer applies to every sequence before the model sees it (O, B, U, Z, J are read as X).
+    """The residue rewrite the trainer applies to every sequence before the model sees it: a-z are read as A-Z (the model's
+    vocabulary is uppercase, so a lowercase run would otherwise become a single unknown token) and O, B, U, Z, J as X.
 
     ONE rule, used to deduplicate before the split, by the trainer's own preprocessing and by the predictor: two uploaded
     sequences that differ only by these letters become the same model input, so they must count as duplicates.
     """
-    return sequences.astype(str).str.replace("|".join(RARE_RESIDUES), "X", regex=True)
+    return sequences.astype(str).str.translate(_UPPERCASE).str.replace("|".join(RARE_RESIDUES), "X", regex=True)
 
 
 # ESM tokenizers keep 1024 tokens including <cls> and <eos> (plm_utils.create_dataset truncates at max_length=1024), so only the
-# first 1022 residues reach the model; measured against the real tokenizer.
+# first 1022 tokens reach the model; measured against the real tokenizer.
 MAX_RESIDUES = 1022
+# The ESM-2 vocabulary's residue and gap tokens (vocab.txt). Whitespace separates tokens and is dropped, and every other run of
+# characters (digits, `*`, a non-ASCII letter ...) is read as ONE unknown token, whatever its length or spelling.
+ESM_RESIDUE_TOKENS = frozenset("LAGVSERTIDPKQNFYMHWCXBUZO.-")
+UNKNOWN_TOKEN = "?"  # not an ESM token, so it cannot clash with one
+
+
+def _as_tokens(sequence):
+    """The sequence as one character per token, the way the ESM tokenizer reads it (checked against the real tokenizer)."""
+    tokens = []
+    in_unknown_run = False
+    for char in sequence:
+        if char in ESM_RESIDUE_TOKENS:
+            tokens.append(char)
+            in_unknown_run = False
+        elif char.isspace():
+            in_unknown_run = False
+        elif not in_unknown_run:
+            tokens.append(UNKNOWN_TOKEN)
+            in_unknown_run = True
+    return "".join(tokens)
 
 
 def model_input_key(sequences):
-    """What the model actually sees of each sequence: the residue rewrite, then the truncation. Two sequences with the same key
-    are the same model input, so they are duplicates (and must never straddle the train and validation or test sets)."""
-    return normalize_residues(sequences).str[:MAX_RESIDUES]
+    """What the model actually sees of each sequence: the residue rewrite, the tokenizer's reading, then the truncation. Two
+    sequences with the same key are the same model input, so they are duplicates (and must never straddle the train and
+    validation or test sets)."""
+    return normalize_residues(sequences).map(_as_tokens).str[:MAX_RESIDUES]
 
 
 def ensure_classes_in_train(train, valid, test, num_labels):
@@ -116,14 +140,16 @@ def read_label_csv(path, required_columns, numeric_columns=()):
     """Read a label CSV, tolerating tab-delimited uploads (a TSV named .csv reads as one column with a comma default).
 
     Only the `numeric_columns` treat pandas' default spellings (NA, N/A, null, None, NaN ...) as missing, because an R export writes
-    NA for a missing measurement. Every other column is text (sequences, class labels) and reads them literally: a class called
-    "None" is a class. An empty cell is missing in both.
+    NA for a missing measurement. Every other column is text (sequences, class labels) and is read as typed: a class called
+    "None" is a class, and the classes "001" and "1" stay two classes instead of both becoming the number 1. An empty cell is
+    missing in both.
     """
     parsed = {}
     na_values = {c: (PANDAS_DEFAULT_NA if c in numeric_columns else [""]) for c in required_columns}
+    text_columns = {c: str for c in required_columns if c not in numeric_columns}
     for sep in (",", "\t"):
         try:
-            df = pd.read_csv(path, sep=sep, keep_default_na=False, na_values=na_values)
+            df = pd.read_csv(path, sep=sep, keep_default_na=False, na_values=na_values, dtype=text_columns)
         except Exception:  # noqa: BLE001
             df = None  # this delimiter cannot parse the file; try the next one
         if df is None:

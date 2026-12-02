@@ -82,13 +82,19 @@ Only what the platform forces or what tracking needs:
 - **Duplicates are found after the residue rewrite.** Two sequences that differ only by `O`, `B`, `U`, `Z` or `J` versus `X` are
   the same input to the model, so the built-in's raw-text comparison could put one in the training set and one in the
   validation or test set. Here they count as duplicates (the first is kept) before the split. The same goes for sequences longer
-  than 1022 residues, which the model truncates: two that differ only after residue 1022 are the same input to it.
+  than 1022 tokens, which the model truncates: two that differ only after token 1022 are the same input to it. Duplicates are
+  decided on what the ESM tokenizer actually reads: every run of unreadable characters (digits, `*`, a non-ASCII letter) is one
+  unknown token whatever it is spelled, and whitespace is dropped.
 - **Every class stays in the training set.** When a rare class cannot be split with stratification, the fallback split could put
   all of it in validation or test, leaving the model with a class it never trained on; here such a class gets a row swapped into
   training (split sizes do not change).
 - **Class names and sequences are read literally.** A classification label such as `NA`, `None` or `null`, or a sequence `NA`, is
-  kept (the built-in treated them as missing and silently dropped the row). Empty cells are still missing, and in a regression
+  kept (the built-in treated them as missing and silently dropped the row). Class names are read as typed, so `001` and `1` stay
+  two classes (the built-in read the column as numbers and merged them). Empty cells are still missing, and in a regression
   target column `NA`, `N/A` and the like still mean a missing value, as before.
+- **Lowercase residues are read as uppercase.** The model's vocabulary is uppercase, and the built-in turned a whole lowercase
+  run into one unknown token, so a lowercase upload trained on inputs that were all the same. Here `acde` is read as `ACDE`,
+  in training, in the duplicate check and when predicting (the output still shows your own spelling). ASCII letters only.
 - **Reserved output columns.** A classification class named `sequence`, `predicted` or `Predicted Class` gets its logit column
   prefixed `logit_`, so it cannot overwrite those columns.
 - **Regression runs where Spearman is undefined.** With 3 to 5 unique sequences the validation set is a single row, a constant

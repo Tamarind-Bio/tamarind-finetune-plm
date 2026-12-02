@@ -214,6 +214,68 @@ def test_rare_residues_are_read_as_x_exactly_as_in_training(trained, hf_home):
     assert np.ptp(got["predicted"].to_numpy()) < 1e-6, got["predicted"].tolist()  # all six are the same X sequence to the model
 
 
+def test_lowercase_sequences_are_read_as_uppercase_by_the_served_model(trained, hf_home):
+    """The model's vocabulary is uppercase: a lowercase sequence must reach it as the same residues, not as one unknown token."""
+    run_dir, work = trained
+    chosen, _ = cc.chosen_checkpoint(jsonl(run_dir / "checkpoints.jsonl"), ("val/score", "max"), run_dir)
+    sequences = ["ACDEGHIKLMNPQRSTVWY", "acdeghiklmnpqrstvwy", "AcDeGhIkLmNpQrStVwY", "MKLLLLLLLLVVVV"]
+    csv = work / "lowercase.csv"
+    pd.DataFrame({"sequence": sequences}).to_csv(csv, index=False)
+    out = work / "predictions_lowercase.csv"
+    done = serve(chosen, out, work, hf_home, csv)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    got = pd.read_csv(out)
+    assert list(got["sequence"]) == sequences  # the output keeps the user's own spelling
+    assert np.ptp(got["predicted"].to_numpy()[:3]) < 1e-6, got["predicted"].tolist()  # the three spellings are one sequence to the model
+    assert abs(got["predicted"][3] - got["predicted"][0]) > 1e-6  # and it does tell different sequences apart
+
+
+def test_the_duplicate_key_is_exactly_what_the_real_tokenizer_reads(hf_home):
+    """Two sequences are duplicates (so never split apart) exactly when the real ESM tokenizer turns them into the same ids.
+
+    Differential test: random strings over residues, lowercase, rare residues, gaps, digits, `*`, whitespace and a non-ASCII
+    letter, short ones (to force collisions) and long ones (to cross the 1022-token truncation), partitioned two ways.
+    """
+    from transformers import AutoTokenizer
+
+    from data_prep import model_input_key, normalize_residues
+
+    vocab = sorted(Path(hf_home).glob("**/snapshots/*/vocab.txt"))
+    assert vocab, "the baked ESM-2 8M snapshot has no vocab.txt"
+    tokenizer = AutoTokenizer.from_pretrained(str(vocab[0].parent))
+
+    rng = random.Random(7)
+    alphabet = "ACDEFGHIKLMNPQRSTVWYacdewvOBUZJX.-*1 \t\u00e9"
+    strings = ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 7))) for _ in range(4000)]
+    for _ in range(300):  # long: about a thousand residues with unreadable runs and rewrites spread through them
+        base = [rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(rng.randint(1000, 1040))]
+        for _ in range(rng.randint(0, 6)):
+            base[rng.randrange(len(base))] = rng.choice(["*", "**", "1*2", " ", "a", "b", "\u00e9"])
+        strings.append("".join(base))
+    long_pairs = []  # the same prefix then different tails past token 1022: duplicates, but only by token count
+    for _ in range(50):
+        head = "".join(rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(1010)) + rng.choice(["*", "**", "1 2"])
+        long_pairs += [head + "".join(rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(30)) for _ in range(2)]
+    strings += long_pairs
+    boundary_pairs = []  # 1021 tokens, then ONE differing token: token 1022 is the last the model reads, so these are NOT duplicates
+    for _ in range(50):
+        head = "".join(rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(1020)) + rng.choice(["**", "*1", "\u00e9*"])
+        tail = "".join(rng.choice("ACDEFGHIKLMNPQRSTVWY") for _ in range(20))
+        boundary_pairs += [head + "C" + tail, head + "W" + tail]
+    strings += boundary_pairs
+
+    series = pd.Series(strings)
+    keys = model_input_key(series).tolist()
+    ids = [tuple(tokenizer(s, truncation=True, max_length=1024)["input_ids"]) for s in normalize_residues(series)]
+    assert len(set(keys)) < len(strings) * 0.9, "the test strings must collide, or this proves nothing"
+    by_key, by_ids = {}, {}
+    for key, token_ids in zip(keys, ids):
+        by_key.setdefault(key, set()).add(token_ids)
+        by_ids.setdefault(token_ids, set()).add(key)
+    assert all(len(v) == 1 for v in by_key.values()), "a key that covers two different tokenizations"
+    assert all(len(v) == 1 for v in by_ids.values()), "one tokenization under two keys: duplicates that would be split apart"
+
+
 def test_a_tiny_regression_set_still_gets_a_finite_objective(hf_home, tmp_path):
     """Five unique rows leave ONE validation row, where Spearman is undefined: val/score must still exist at every
     evaluation so the platform registers the best checkpoint, not just the latest."""

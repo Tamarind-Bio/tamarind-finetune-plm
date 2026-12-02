@@ -295,7 +295,7 @@ def test_class_names_that_look_like_missing_values_are_classes(tmp_path):
     from data_prep import load_table
 
     labels = ["NA", "None", "null", "binder", "weak"] * 8
-    df = pd.DataFrame({"sequence": [f"ACD{i:03d}KLM" for i in range(40)], "label": labels})
+    df = pd.DataFrame({"sequence": make_rows(40)["sequence"].tolist(), "label": labels})
     df.loc[3, "label"] = ""  # a genuinely empty cell is still missing
     path = write(tmp_path, df)
     table = load_table(path, "sequence", "label", "classification")
@@ -313,10 +313,51 @@ def test_a_sequence_called_na_is_kept(tmp_path):
     assert read_label_csv(path, ["sequence"])["sequence"].tolist()[0] == "NA"  # what the predictor reads
 
 
+def test_class_names_that_differ_only_in_numeric_formatting_stay_separate_classes(tmp_path):
+    from data_prep import load_table
+
+    labels = ["001", "1", "01", "2", "2.0"] * 8  # five distinct spellings; read as numbers they would be two (1 and 2)
+    df = pd.DataFrame({"sequence": make_rows(40)["sequence"].tolist(), "label": labels})
+    path = write(tmp_path, df)
+    table = load_table(path, "sequence", "label", "classification")
+    assert table["label"].nunique() == 5
+    prep = prepare(table, "sequence", "label", "classification", seed=1)
+    assert sorted(prep.classes) == ["001", "01", "1", "2", "2.0"]  # the model can return the labels as they were uploaded
+
+
+def test_the_real_residue_alphabet_reads_the_same_in_every_case():
+    from data_prep import model_input_key, normalize_residues
+
+    assert normalize_residues(pd.Series(["acdeb", "ACDEX", "aCdE"])).tolist() == ["ACDEX", "ACDEX", "ACDE"]
+    assert normalize_residues(pd.Series(["stra\u00dfe"])).tolist() == ["STRA\u00dfE"]  # ASCII only: no German sharp s -> SS
+    key = model_input_key(pd.Series(["acde", "ACDE", "vwyy", "VWYY", "acdeb"]))
+    assert key.tolist()[0] == key.tolist()[1] and key.tolist()[2] == key.tolist()[3]  # lowercase is the same input as uppercase
+    assert key.nunique() == 3  # and different sequences stay different (a lowercase run is not one shared unknown token)
+
+
+def test_characters_the_tokenizer_cannot_read_are_one_unknown_token_per_run():
+    from data_prep import model_input_key
+
+    same = ["AC1D", "AC*D", "AC**D", "AC1*2D", "AC\u00e9D"]  # one unreadable run between C and D, whatever it is spelled
+    assert model_input_key(pd.Series(same)).nunique() == 1
+    assert model_input_key(pd.Series(["ACD", "AC D", "AC\tD", " ACD "])).nunique() == 1  # whitespace is dropped
+    other = model_input_key(pd.Series(["AC*D", "ACD", "AC* *D", "A*C*D"]))
+    assert other.nunique() == 4  # no run at all, two runs split by whitespace, and two runs split by residues are all different
+
+
+def test_the_truncation_counts_tokens_not_characters():
+    from data_prep import MAX_RESIDUES, model_input_key
+
+    # A two-character unreadable run is ONE token, so this sequence has room for 1021 residues after it, not 1020.
+    long_a = "**" + "A" * (MAX_RESIDUES - 1) + "C"
+    long_b = "*" + "A" * (MAX_RESIDUES - 1) + "W"
+    assert model_input_key(pd.Series([long_a, long_b])).nunique() == 1  # the C and the W are token 1023: the model never sees them
+
+
 def test_a_numeric_target_still_treats_na_spellings_as_missing(tmp_path):
     from data_prep import load_table
 
-    df = pd.DataFrame({"sequence": [f"ACD{i:03d}KLM" for i in range(10)],
+    df = pd.DataFrame({"sequence": make_rows(10)["sequence"].tolist(),
                        "label": ["1.5", "NA", "N/A", "", "2", "3", "null", "4", "5", "6"]})
     table = load_table(write(tmp_path, df), "sequence", "label", "regression")  # not a "non-numeric" error: those rows are dropped
     assert len(table) == 6 and pd.api.types.is_numeric_dtype(table["label"])
