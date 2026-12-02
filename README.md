@@ -95,6 +95,9 @@ Only what the platform forces or what tracking needs:
 - **Lowercase residues are read as uppercase.** The model's vocabulary is uppercase, and the built-in turned a whole lowercase
   run into one unknown token, so a lowercase upload trained on inputs that were all the same. Here `acde` is read as `ACDE`,
   in training, in the duplicate check and when predicting (the output still shows your own spelling). ASCII letters only.
+- **Property values that cannot be standardised are refused.** A regression column whose training mean or spread overflows 64-bit
+  floating point (a constant near 1e308, or values above about 1e150), or one outlier so far from the training values that its
+  standardised value overflows, stops the run with a message before any model loads (the built-in trained on NaN or all-zero labels).
 - **Reserved output columns.** A classification class named `sequence`, `predicted` or `Predicted Class` gets its logit column
   prefixed `logit_`, so it cannot overwrite those columns.
 - **Regression runs where Spearman is undefined.** With 3 to 5 unique sequences the validation set is a single row, a constant

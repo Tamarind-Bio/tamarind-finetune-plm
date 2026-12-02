@@ -128,6 +128,28 @@ def test_a_constant_target_does_not_divide_by_zero():
     assert prep.target_std == 1.0 and np.isfinite(prep.train["label"]).all()
 
 
+@pytest.mark.parametrize(
+    "labels, seed, refused",
+    [
+        ([1e308] * 40, 1, True),                                         # the mean overflows to inf, the spread is NaN (truthy)
+        ([1e200 if i % 2 else -1e200 for i in range(40)], 1, True),      # the spread overflows to inf: every train label became 0.0
+        ([1e308] + list(np.linspace(0, 1e-3, 39)), 1, True),             # outlier lands in validation: label = inf
+        ([1e308] + list(np.linspace(0, 1e-3, 39)), 2, True),             # outlier lands in test: label = inf
+        ([1e308] + list(np.linspace(0, 1e-3, 39)), 3, True),             # outlier lands in train: the spread overflows
+        ([1e100 * (i + 1) for i in range(40)], 1, False),                # huge but standardisable: unchanged behaviour
+    ],
+)
+def test_targets_that_cannot_be_standardised_are_refused_not_trained_on(labels, seed, refused):
+    df = make_rows(40)
+    df["label"] = labels
+    if not refused:
+        prep = prepare(df, "sequence", "label", "regression", seed=seed)
+        assert all(np.isfinite(part["label"]).all() for part in (prep.train, prep.valid, prep.test))
+        return
+    with pytest.raises(TamarindInputError, match="too (large|far)"):
+        prepare(df, "sequence", "label", "regression", seed=seed)
+
+
 # ---------------------------------------------------------------------------------------------- classification
 
 def test_classes_are_ordered_by_first_appearance_after_dedup():

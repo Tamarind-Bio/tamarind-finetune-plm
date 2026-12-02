@@ -306,12 +306,26 @@ def prepare(df, sequence_column, property_column, task, seed, use_class_weights=
     if task == "regression":
         labels = my_train["label"].astype(np.float64)
         target_mean = float(labels.mean())
-        target_std = float(labels.std(ddof=0)) or 1.0  # a constant column must not divide by zero
+        target_std = float(labels.std(ddof=0))
+        # Values that are each finite can still overflow the mean (a constant 1e308) or the spread (squares above 1e308): the
+        # statistics come out inf or NaN, and NaN is truthy so the constant-column fallback below would keep it.
+        if not (np.isfinite(target_mean) and np.isfinite(target_std)):
+            raise TamarindInputError(
+                "The property values are too large to standardise: their mean or spread overflows 64-bit floating point "
+                f"(mean={target_mean}, spread={target_std}). Rescale the property column (for example to a smaller unit) and resubmit."
+            )
+        target_std = target_std or 1.0  # a constant column must not divide by zero
         print(f"[plm-finetune] regression z-score: mean={target_mean:.6g} std={target_std:.6g}")
-        my_train["label"] = (my_train["label"] - target_mean) / target_std
-        my_valid["label"] = (my_valid["label"] - target_mean) / target_std
-        if my_test is not None:
-            my_test["label"] = (my_test["label"] - target_mean) / target_std
+        for part in (my_train, my_valid, my_test):
+            if part is not None:
+                part["label"] = (part["label"] - target_mean) / target_std
+                # A validation or test value far outside the training range can overflow the division even when the statistics are fine.
+                if not np.isfinite(part["label"]).all():
+                    raise TamarindInputError(
+                        "A property value is too far from the training values to standardise (it overflows 64-bit floating point "
+                        "after subtracting the training mean and dividing by the training spread). Remove that outlier or rescale "
+                        "the property column and resubmit."
+                    )
 
     # Balanced class weights, from the TRAIN split only.
     class_weights = None
