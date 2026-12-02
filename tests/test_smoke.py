@@ -245,3 +245,8 @@ def test_a_constant_target_still_gets_a_finite_objective(hf_home, tmp_path):
     assert len(evals) == 3 and all(isinstance(m.get("val/score"), float) for m in evals), evals
     assert all(m["val/score"] <= 0 for m in evals)  # the negative-RMSE fallback, not a correlation
     assert restored_step(run_dir) == chosen_step(run_dir)
+    # The held-out score exists too: every test label is equal, so Spearman is undefined, and the fallback keeps test/score.
+    metrics = jsonl(run_dir / "metrics.jsonl")
+    at_best = [m for m in metrics if "test/score" in m and m.get("step") == chosen_step(run_dir)]
+    assert at_best and at_best[-1]["test/score"] <= 0, "test/score must exist (negative-RMSE fallback) for a constant target"
+    assert any("final/test/score" in m for m in metrics)

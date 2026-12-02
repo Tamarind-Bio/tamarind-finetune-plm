@@ -79,6 +79,9 @@ Only what the platform forces or what tracking needs:
 - **Prediction reads rare residues as training does.** Training rewrites `O`, `B`, `U`, `Z` and `J` to `X` before the model sees a
   sequence; the built-in inference did not, so the same sequence could score differently when served. This tool applies the
   same rewrite when predicting (the `sequence` column of the output still shows your own sequence).
+- **Duplicates are found after the residue rewrite.** Two sequences that differ only by `O`, `B`, `U`, `Z` or `J` versus `X` are
+  the same input to the model, so the built-in's raw-text comparison could put one in the training set and one in the
+  validation or test set. Here they count as duplicates (the first is kept) before the split.
 - **Reserved output columns.** A classification class named `sequence`, `predicted` or `Predicted Class` gets its logit column
   prefixed `logit_`, so it cannot overwrite those columns.
 - **Regression runs where Spearman is undefined.** With 3 to 5 unique sequences the validation set is a single row, a constant

@@ -48,7 +48,7 @@ from tqdm import tqdm
 import random
 
 from scipy import stats
-from data_prep import selection_score  # Tamarind-Bio/tamarind-finetune-plm: one rule for the selection score
+from data_prep import normalize_residues, selection_score  # Tamarind-Bio/tamarind-finetune-plm: the shared rules
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -572,7 +572,7 @@ class _WeightedLossTrainer(Trainer):
 
 def _preprocess_sequences(df, checkpoint):
     """Apply the checkpoint-specific input transforms in place."""
-    df["sequence"] = df["sequence"].str.replace('|'.join(["O","B","U","Z","J"]), "X", regex=True)
+    df["sequence"] = normalize_residues(df["sequence"])  # Tamarind-Bio/tamarind-finetune-plm: the one residue rule
     if "Rostlab" in checkpoint:
         df["sequence"] = df.apply(lambda row: " ".join(row["sequence"]), axis=1)
     if "ProstT5" in checkpoint:

@@ -25,6 +25,18 @@ class TamarindInputError(Exception):
     """The user's input cannot be trained on; the message is shown to them."""
 
 
+RARE_RESIDUES = "OBUZJ"
+
+
+def normalize_residues(sequences):
+    """The residue rewrite the trainer applies to every sequence before the model sees it (O, B, U, Z, J are read as X).
+
+    ONE rule, used to deduplicate before the split, by the trainer's own preprocessing and by the predictor: two uploaded
+    sequences that differ only by these letters become the same model input, so they must count as duplicates.
+    """
+    return sequences.astype(str).str.replace("|".join(RARE_RESIDUES), "X", regex=True)
+
+
 def selection_score(rho, predictions, labels):
     """The value a regression run's best epoch is chosen by, and the platform's objective.
 
@@ -135,9 +147,11 @@ def prepare(df, sequence_column, property_column, task, seed, use_class_weights=
     df = df[[sequence_column, property_column]].copy()
     df.columns = ["sequence", "label"]
 
-    # Duplicate sequences leak across the split, so keep the first occurrence of each.
+    # Duplicate sequences leak across the split, so keep the first occurrence of each. "Duplicate" means the same MODEL INPUT:
+    # sequences that differ only by O, B, U, Z, J versus X are the same after the trainer's residue rewrite, so they are
+    # compared after it (the built-in compared the raw text, which let such pairs straddle the train and validation sets).
     pre_dedup = len(df)
-    df = df.drop_duplicates(subset=["sequence"], keep="first").reset_index(drop=True)
+    df = df.loc[~normalize_residues(df["sequence"]).duplicated(keep="first")].reset_index(drop=True)
     duplicates_dropped = pre_dedup - len(df)
     if duplicates_dropped:
         print(f"[plm-finetune] dropped {duplicates_dropped} duplicate-sequence rows "

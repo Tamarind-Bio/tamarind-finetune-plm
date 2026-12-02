@@ -216,3 +216,25 @@ def test_selection_score_falls_back_to_negative_rmse_whenever_spearman_is_undefi
     assert not np.isfinite(rho), why  # the premise: Spearman really is undefined here
     expected = -float(np.sqrt(np.mean((np.array(preds) - np.array(labels)) ** 2)))
     assert selection_score(rho, preds, labels) == pytest.approx(expected) and np.isfinite(expected)
+
+
+# ---------------------------------------------------------------------------------------------- duplicates are model inputs
+
+def test_sequences_that_differ_only_by_rare_residues_are_duplicates_before_the_split():
+    from data_prep import normalize_residues
+
+    base = make_rows(30, seed=3)
+    originals = base.copy()
+    originals["sequence"] = "X" + originals["sequence"].str[1:]
+    twins = base.iloc[:10].copy()
+    twins["sequence"] = "B" + twins["sequence"].str[1:]  # spelled with B where the originals have X: the model reads both as X
+    mixed = pd.concat([originals, twins], ignore_index=True)
+    assert mixed["sequence"].is_unique  # as raw text there is no duplicate at all
+    assert normalize_residues(mixed["sequence"]).duplicated().sum() == 10  # but ten rows repeat a model input
+
+    prep = prepare(mixed, "sequence", "label", "regression", seed=1)
+    assert prep.duplicates_dropped == 10
+    parts = [set(normalize_residues(p["sequence"])) for p in (prep.train, prep.valid, prep.test)]
+    assert not (parts[0] & parts[1]) and not (parts[0] & parts[2]) and not (parts[1] & parts[2])
+    assert normalize_residues(pd.concat([prep.train, prep.valid, prep.test])["sequence"]).is_unique
+    assert pd.concat([prep.train, prep.valid, prep.test])["sequence"].str.startswith("X").all()  # first spelling kept, as typed

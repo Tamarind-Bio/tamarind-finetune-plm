@@ -18,7 +18,7 @@ import tamarind as tm
 import torch
 
 import tm_track
-from data_prep import TamarindInputError, load_table, prepare
+from data_prep import TamarindInputError, load_table, prepare, selection_score
 from plm_utils import _METHOD_PRESETS, CHECKPOINT_DIR, _normalize_method, _resolve_method, save_model, train_per_protein
 
 METADATA_FILE = "run_metadata.json"
@@ -53,7 +53,9 @@ def _test_metrics(trainer, test_set, prep, task):
             "test_mae": float(np.mean(np.abs(preds_orig - labels_orig))),
             "test_rmse": float(np.sqrt(np.mean((preds_orig - labels_orig) ** 2))),
         }
-        metrics["test_score"] = metrics["test_spearman"]
+        # Spearman, or the negative RMSE (original units) when it is undefined (constant held-out labels or predictions),
+        # so test/score and its plot exist for every run: the same rule that picks the best epoch.
+        metrics["test_score"] = selection_score(metrics["test_spearman"], preds_orig, labels_orig)
         return metrics, preds_orig, labels_orig
     pred_ids = np.argmax(preds, axis=1)
     metrics = {
