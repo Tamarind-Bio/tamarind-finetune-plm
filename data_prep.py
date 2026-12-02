@@ -18,6 +18,9 @@ from sklearn.model_selection import train_test_split
 from sklearn.utils.class_weight import compute_class_weight
 
 MAX_CLASSIFICATION_CLASSES = 1000
+# Regression labels (raw, and after standardising) stay within this magnitude, so a square or a sum of squares of them (the MSE and
+# RMSE, in standardised or original units) stays far below the float64 maximum, 1.8e308. A larger value is not a usable measurement.
+MAX_LABEL_MAGNITUDE = 1e100
 UNIQUE_TO_ROWS_RATIO = 0.5
 RATIO_MIN_UNIQUE = 20
 
@@ -228,6 +231,11 @@ def prepare(df, sequence_column, property_column, task, seed, use_class_weights=
         # load_table checked that every value converts to a number; make that conversion real here, the one place labels become
         # the model's labels. A column of numeric strings (object dtype) would otherwise fail the z-score below.
         df["label"] = pd.to_numeric(df["label"])
+        if not (df["label"].abs() <= MAX_LABEL_MAGNITUDE).all():
+            raise TamarindInputError(
+                f"The property values are too large to model: a value beyond {MAX_LABEL_MAGNITUDE:g} in magnitude makes squared errors "
+                "overflow 64-bit floating point. Rescale the property column (for example to a smaller unit) and resubmit."
+            )
 
     # Duplicate sequences leak across the split, so keep the first occurrence of each. "Duplicate" means the same MODEL INPUT:
     # sequences that differ only by O, B, U, Z, J versus X are the same after the trainer's residue rewrite, so they are
@@ -306,25 +314,17 @@ def prepare(df, sequence_column, property_column, task, seed, use_class_weights=
     if task == "regression":
         labels = my_train["label"].astype(np.float64)
         target_mean = float(labels.mean())
-        target_std = float(labels.std(ddof=0))
-        # Values that are each finite can still overflow the mean (a constant 1e308) or the spread (squares above 1e308): the
-        # statistics come out inf or NaN, and NaN is truthy so the constant-column fallback below would keep it.
-        if not (np.isfinite(target_mean) and np.isfinite(target_std)):
-            raise TamarindInputError(
-                "The property values are too large to standardise: their mean or spread overflows 64-bit floating point "
-                f"(mean={target_mean}, spread={target_std}). Rescale the property column (for example to a smaller unit) and resubmit."
-            )
-        target_std = target_std or 1.0  # a constant column must not divide by zero
+        target_std = float(labels.std(ddof=0)) or 1.0  # a constant column must not divide by zero
         print(f"[plm-finetune] regression z-score: mean={target_mean:.6g} std={target_std:.6g}")
         for part in (my_train, my_valid, my_test):
             if part is not None:
                 part["label"] = (part["label"] - target_mean) / target_std
-                # A validation or test value far outside the training range can overflow the division even when the statistics are fine.
-                if not np.isfinite(part["label"]).all():
+                # A validation or test value far outside a narrow training range is huge once standardised (a NaN or inf fails the test too).
+                if not (part["label"].abs() <= MAX_LABEL_MAGNITUDE).all():
                     raise TamarindInputError(
-                        "A property value is too far from the training values to standardise (it overflows 64-bit floating point "
-                        "after subtracting the training mean and dividing by the training spread). Remove that outlier or rescale "
-                        "the property column and resubmit."
+                        "A property value is too far from the training values to standardise: after subtracting the training mean and "
+                        f"dividing by the training spread it is beyond {MAX_LABEL_MAGNITUDE:g}, so squared errors overflow. Remove "
+                        "that outlier or rescale the property column and resubmit."
                     )
 
     # Balanced class weights, from the TRAIN split only.

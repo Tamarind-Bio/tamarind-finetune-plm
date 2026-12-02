@@ -128,25 +128,33 @@ def test_a_constant_target_does_not_divide_by_zero():
     assert prep.target_std == 1.0 and np.isfinite(prep.train["label"]).all()
 
 
+SMALL = list(np.linspace(0, 1e-3, 39))
+WIDE = list(np.linspace(0, 1e5, 39))
+
+
 @pytest.mark.parametrize(
-    "labels, seed, refused",
+    "labels, seed, refusal",
     [
-        ([1e308] * 40, 1, True),                                         # the mean overflows to inf, the spread is NaN (truthy)
-        ([1e200 if i % 2 else -1e200 for i in range(40)], 1, True),      # the spread overflows to inf: every train label became 0.0
-        ([1e308] + list(np.linspace(0, 1e-3, 39)), 1, True),             # outlier lands in validation: label = inf
-        ([1e308] + list(np.linspace(0, 1e-3, 39)), 2, True),             # outlier lands in test: label = inf
-        ([1e308] + list(np.linspace(0, 1e-3, 39)), 3, True),             # outlier lands in train: the spread overflows
-        ([1e100 * (i + 1) for i in range(40)], 1, False),                # huge but standardisable: unchanged behaviour
+        ([1e308] * 40, 1, "too large"),                                  # the mean overflows to inf and the spread is NaN (truthy)
+        ([1e200 if i % 2 else -1e200 for i in range(40)], 1, "too large"),  # the spread overflows to inf: every train label became 0.0
+        ([1e101] * 40, 1, "too large"),                                  # finite statistics, but its square is past the limit
+        ([1e308] + SMALL, 1, "too large"),                               # one huge outlier, wherever the split puts it
+        ([1e308] + WIDE, 1, "too large"),                                # ordinary spread: standardised stays finite (3e303) but squares overflow
+        ([1e308] + WIDE, 2, "too large"),                                # the same outlier in test
+        ([1e99] + SMALL, 1, "too far"),                                  # allowed raw, lands in validation: standardised past the limit
+        ([1e99] + SMALL, 2, "too far"),                                  # the same outlier in test
+        ([1e99] + SMALL, 3, None),                                       # the same outlier in train: it sets the spread, all finite
+        ([1e90 * (i + 1) for i in range(40)], 1, None),                  # huge but within the limit: unchanged behaviour
     ],
 )
-def test_targets_that_cannot_be_standardised_are_refused_not_trained_on(labels, seed, refused):
+def test_targets_whose_squares_overflow_are_refused_not_trained_on(labels, seed, refusal):
     df = make_rows(40)
     df["label"] = labels
-    if not refused:
+    if refusal is None:
         prep = prepare(df, "sequence", "label", "regression", seed=seed)
-        assert all(np.isfinite(part["label"]).all() for part in (prep.train, prep.valid, prep.test))
+        assert all(np.isfinite(part["label"]).all() and (part["label"] ** 2).sum() < np.inf for part in (prep.train, prep.valid, prep.test))
         return
-    with pytest.raises(TamarindInputError, match="too (large|far)"):
+    with pytest.raises(TamarindInputError, match=refusal):
         prepare(df, "sequence", "label", "regression", seed=seed)
 
 
