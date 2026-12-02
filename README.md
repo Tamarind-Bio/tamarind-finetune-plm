@@ -81,7 +81,11 @@ Only what the platform forces or what tracking needs:
   same rewrite when predicting (the `sequence` column of the output still shows your own sequence).
 - **Duplicates are found after the residue rewrite.** Two sequences that differ only by `O`, `B`, `U`, `Z` or `J` versus `X` are
   the same input to the model, so the built-in's raw-text comparison could put one in the training set and one in the
-  validation or test set. Here they count as duplicates (the first is kept) before the split.
+  validation or test set. Here they count as duplicates (the first is kept) before the split. The same goes for sequences longer
+  than 1022 residues, which the model truncates: two that differ only after residue 1022 are the same input to it.
+- **Every class stays in the training set.** When a rare class cannot be split with stratification, the fallback split could put
+  all of it in validation or test, leaving the model with a class it never trained on; here such a class gets a row swapped into
+  training (split sizes do not change).
 - **Reserved output columns.** A classification class named `sequence`, `predicted` or `Predicted Class` gets its logit column
   prefixed `logit_`, so it cannot overwrite those columns.
 - **Regression runs where Spearman is undefined.** With 3 to 5 unique sequences the validation set is a single row, a constant

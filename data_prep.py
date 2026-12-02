@@ -37,6 +37,45 @@ def normalize_residues(sequences):
     return sequences.astype(str).str.replace("|".join(RARE_RESIDUES), "X", regex=True)
 
 
+# ESM tokenizers keep 1024 tokens including <cls> and <eos> (plm_utils.create_dataset truncates at max_length=1024), so only the
+# first 1022 residues reach the model; measured against the real tokenizer.
+MAX_RESIDUES = 1022
+
+
+def model_input_key(sequences):
+    """What the model actually sees of each sequence: the residue rewrite, then the truncation. Two sequences with the same key
+    are the same model input, so they are duplicates (and must never straddle the train and validation or test sets)."""
+    return normalize_residues(sequences).str[:MAX_RESIDUES]
+
+
+def ensure_classes_in_train(train, valid, test, num_labels):
+    """After an unstratified split a rare class can land entirely in validation or test, leaving its output neuron with no
+    training example. Swap such a class's row into the training set against a training row of a class that has more than one
+    (split sizes do not change). If that is impossible, say so and carry on."""
+    frames = {"train": train, "valid": valid, "test": test}
+    for cls in sorted(set(range(num_labels)) - set(frames["train"]["label"].astype(int))):
+        counts = frames["train"]["label"].astype(int).value_counts()
+        spare = frames["train"].index[frames["train"]["label"].astype(int).map(counts) > 1]
+        moved = False
+        for name in ("valid", "test"):
+            donor = frames[name]
+            if donor is None or not len(spare):
+                continue
+            rows = donor.index[donor["label"].astype(int) == cls]
+            if not len(rows):
+                continue
+            give, take = rows[0], spare[0]
+            out_row, in_row = donor.loc[[give]], frames["train"].loc[[take]]
+            frames[name] = pd.concat([donor.drop(index=give), in_row]).sort_index().reset_index(drop=True)
+            frames["train"] = pd.concat([frames["train"].drop(index=take), out_row]).sort_index().reset_index(drop=True)
+            print(f"[plm-finetune] class {cls} had no training row after the split: swapped one in from {name}")
+            moved = True
+            break
+        if not moved:
+            print(f"[plm-finetune] WARNING: class {cls} has no training row and could not be moved in (too few rows per class)")
+    return frames["train"], frames["valid"], frames["test"]
+
+
 def selection_score(rho, predictions, labels):
     """The value a regression run's best epoch is chosen by, and the platform's objective.
 
@@ -151,7 +190,7 @@ def prepare(df, sequence_column, property_column, task, seed, use_class_weights=
     # sequences that differ only by O, B, U, Z, J versus X are the same after the trainer's residue rewrite, so they are
     # compared after it (the built-in compared the raw text, which let such pairs straddle the train and validation sets).
     pre_dedup = len(df)
-    df = df.loc[~normalize_residues(df["sequence"]).duplicated(keep="first")].reset_index(drop=True)
+    df = df.loc[~model_input_key(df["sequence"]).duplicated(keep="first")].reset_index(drop=True)
     duplicates_dropped = pre_dedup - len(df)
     if duplicates_dropped:
         print(f"[plm-finetune] dropped {duplicates_dropped} duplicate-sequence rows "
@@ -213,6 +252,8 @@ def prepare(df, sequence_column, property_column, task, seed, use_class_weights=
     my_valid = my_valid.reset_index(drop=True)
     if my_test is not None:
         my_test = my_test.reset_index(drop=True)
+    if task == "classification":
+        my_train, my_valid, my_test = ensure_classes_in_train(my_train, my_valid, my_test, num_labels)
     print(f"[plm-finetune] split_kind={split_kind} train={len(my_train)} val={len(my_valid)} "
           f"test={len(my_test) if my_test is not None else 0}")
 

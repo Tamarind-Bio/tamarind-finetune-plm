@@ -238,3 +238,33 @@ def test_sequences_that_differ_only_by_rare_residues_are_duplicates_before_the_s
     assert not (parts[0] & parts[1]) and not (parts[0] & parts[2]) and not (parts[1] & parts[2])
     assert normalize_residues(pd.concat([prep.train, prep.valid, prep.test])["sequence"]).is_unique
     assert pd.concat([prep.train, prep.valid, prep.test])["sequence"].str.startswith("X").all()  # first spelling kept, as typed
+
+
+def test_sequences_the_model_truncates_to_the_same_input_are_duplicates():
+    from data_prep import MAX_RESIDUES, model_input_key
+
+    prefix = "A" * MAX_RESIDUES
+    df = pd.DataFrame({"sequence": [prefix + "C" * 50, prefix + "W" * 80, prefix[:-1] + "D"] + [f"AC{'D' * i}" for i in range(1, 30)],
+                       "label": np.random.default_rng(0).normal(size=32)})
+    assert df["sequence"].is_unique and model_input_key(df["sequence"]).duplicated().sum() == 1  # the first two share a model input
+    prep = prepare(df, "sequence", "label", "regression", seed=1)
+    assert prep.duplicates_dropped == 1
+    everything = pd.concat([prep.train, prep.valid, prep.test])
+    assert model_input_key(everything["sequence"]).is_unique
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_rare_class_always_has_a_training_row(seed):
+    df = make_rows(60)
+    df["label"] = ["a"] * 30 + ["b"] * 29 + ["c"]  # one row of class c: stratification cannot split it
+    prep = prepare(df, "sequence", "label", "classification", seed=seed)
+    assert set(prep.train["label"]) == {0, 1, 2}
+    assert len(prep.train) + len(prep.valid) + len(prep.test) == 60 and len(prep.valid) and len(prep.test)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_rare_class_has_a_training_row_in_the_small_data_split_too(seed):
+    df = make_rows(12)
+    df["label"] = ["a"] * 11 + ["b"]  # fewer than 20 rows: the 80/20 fallback, with a singleton class
+    prep = prepare(df, "sequence", "label", "classification", seed=seed)
+    assert prep.test is None and set(prep.train["label"]) == {0, 1} and len(prep.valid) > 0
