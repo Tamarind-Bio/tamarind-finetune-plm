@@ -1,0 +1,17 @@
+{
+  "displayName": "ESM Property Prediction",
+  "description": "Finetune an ESM-2 model (LoRA or full) on your own sequences and one numeric or categorical property, watch the loss and validation curves live, compare runs in Experiments, then run the trained model on new sequences.",
+  "gpuType": "L40S",
+  "memory": "24Gi",
+  "cpu": 3,
+  "inputs": [
+    {"name": "dataType", "type": "dropdown", "options": ["regression", "classification"], "default": "regression", "required": true,
+     "displayName": "Data Type", "descr": "Regression for numerical data (for example binding affinity), classification for categories (for example yes or no)."},
+    {"name": "csvFile", "type": "file", "extension": ["csv"], "required": true,
+     "displayName": "Training Data (Sequence + Property)", "descr": "CSV with one row per sequence: a sequence column and the property column."},
+    {"name": "sequenceColumn", "type": "text", "default": "sequence", "required": true,
+     "displayName": "Sequence Column", "descr": "Title of the sequence column."},
+    {"name": "propertyColumn", "type": "text", "default": "label", "required": true,
+     "displayName": "Property Column", "descr": "Column with the value to predict. No need to normalize it first."}
+  ]
+}
