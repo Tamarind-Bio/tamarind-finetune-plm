@@ -139,6 +139,7 @@ def main():
     sequence_column = os.environ.get("sequenceColumn") or "sequence"
     property_column = os.environ.get("propertyColumn") or "label"
     base_model = hp["esmModel"]
+    tm.base_model(base_model)
 
     table = load_table(_input_csv(), sequence_column, property_column, task)
     prep = prepare(table, sequence_column, property_column, task, seed=hp["seed"], use_class_weights=hp["useClassWeights"])
