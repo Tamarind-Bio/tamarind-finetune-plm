@@ -15,7 +15,7 @@ RUN pip install --no-cache-dir \
     pyarrow==18.1.0 \
     sentencepiece==0.2.0 \
     scipy "scikit-learn==1.5.2" pandas tqdm \
-    https://github.com/Tamarind-Bio/tamarind-cli/archive/23aa8b33d5e0af24c53518a4eb9739329696eecf.tar.gz
+    https://github.com/Tamarind-Bio/tamarind-cli/archive/c8aca7ebf7a488032334caa7f3eb719caeb75183.tar.gz
 
 # The runtime has no network, and uploaded source replaces /app: bake the base models OUTSIDE /app, then go offline.
 ENV HF_HOME=/opt/hf
