@@ -6,12 +6,12 @@
   "cpu": 3,
   "inputs": [
     {"name": "dataType", "type": "dropdown", "options": ["regression", "classification"], "default": "regression", "required": true,
-     "displayName": "Data Type", "descr": "Regression for numerical data (for example binding affinity), classification for categories (for example yes or no)."},
+     "displayName": "Data Type", "descr": "Regression for numerical data (for example binding affinity), classification for categories (for example yes or no).", "style": "tabs", "optionsDescr": {"regression": {"displayName": "Numerical data (regression)", "descr": "Use for numerical data (e.g., binding affinity)"}, "classification": {"displayName": "Categorical data (classification)", "descr": "Use for categorical data (e.g., yes or no)"}}},
     {"name": "csvFile", "type": "file", "extension": ["csv"], "required": true,
-     "displayName": "Training Data (Sequence + Property)", "descr": "CSV with one row per sequence: a sequence column and the property column."},
-    {"name": "sequenceColumn", "type": "text", "default": "sequence", "required": true,
-     "displayName": "Sequence Column", "descr": "Title of the sequence column."},
-    {"name": "propertyColumn", "type": "text", "default": "label", "required": true,
-     "displayName": "Property Column", "descr": "Column with the value to predict. No need to normalize it first."}
+     "displayName": "Training Data (Sequence + Property)", "descr": "CSV with one row per sequence: a sequence column and the property column.", "example": "plm-finetune-example.csv"},
+    {"name": "sequenceColumn", "type": "column", "default": "sequence", "required": true,
+     "displayName": "Sequence Column", "descr": "Title of the sequence column.", "example": "sequence"},
+    {"name": "propertyColumn", "type": "column", "default": "label", "required": true,
+     "displayName": "Property Column", "descr": "Column with the value to predict. No need to normalize it first.", "example": "score"}
   ]
 }
