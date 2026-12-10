@@ -125,7 +125,7 @@ uv run --python 3.12 --with pytest --with pandas --with scikit-learn --with "num
 uv run --python 3.12 --with pytest --with torch==2.4.1 --with "numpy<2" --with transformers==4.46.2 --with tokenizers==0.20.3 \
   --with huggingface-hub==0.26.2 --with peft==0.13.2 --with accelerate==1.1.1 --with datasets==3.1.0 --with pyarrow==18.1.0 --with sentencepiece==0.2.0 \
   --with scipy --with "scikit-learn==1.5.2" --with pandas --with tqdm \
-  --with https://github.com/Tamarind-Bio/tamarind-cli/archive/c8aca7ebf7a488032334caa7f3eb719caeb75183.tar.gz \
+  --with https://github.com/Tamarind-Bio/tamarind-cli/archive/554fe2fa18afdbae9002a812851482837d033a8c.tar.gz \
   pytest tests/test_smoke.py -q -s
 
 # Check any run directory against what the Tamarind platform reads
